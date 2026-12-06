@@ -1,0 +1,5 @@
+# install.ps1 必须逐字节保留：UTF-8 with BOM + CRLF，否则 Windows PowerShell 5.1
+# 会把中文按 GBK 读，报「字符串缺少终止符」。见 references/pitfalls.md 第 45 条。
+*.ps1 -text
+*.ttf -text
+*.otf -text

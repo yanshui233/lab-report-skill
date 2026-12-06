@@ -1,0 +1,78 @@
+# CHANGELOG
+
+## 0.3.1
+
+交付前全环节验收：真材料走完 7 步流水线 + 两条负例闸门 + 冷启动，一条命令出成绩单。
+
+### 新增
+
+- `tests/verify_all.py` —— 17 步验收：环境 / `.doc` 转换 / 拆指导书 / 材料分类 / 数据块 /
+  指标 / 插图预处理 / `.slx` / 流水线备料 / 流水线出稿（模板+手写体）/ 交付目录 /
+  audit 与体检口径一致 / 缺图负例 / 脏目录负例 / skill 静态自检 / 最小测试集 / 无材料冷启动。
+- verify_all 开头做解释器预检：报出用的是哪个 python、办公引擎、缺哪些硬依赖。
+  解释器缺 `reportlab` 时手写体一项转 SKIP，不是红。
+
+### 修复
+
+- `analyze.py` 列名容错：表头是 `位移/mm` 时 `--x 位移` 也能对上（先原样比，再剥单位，
+  最后做唯一包含匹配）。对上多列直接报错，不许闷声挑一列算错指标。
+- `verify_all.py` 的拆指导书用例原本没带 `--json`，拿不到实验数，稳定误报；
+  失败时改为把 rc 和 stderr 打出来，不给「0 个实验」这种没信息量的结论。
+
+## 0.3.0
+
+本轮把「工具链调用不完全」和「智能体造轮子」两类根因修掉，并补上出包前自检。
+
+### 新增脚本
+
+- `scripts/doctor.py` —— 环境自检：Python / 依赖 / 手写字体 / Word·LibreOffice / config / 语料，
+  只输出命令，**不安装**。
+- `scripts/office.py` —— `.doc` / `.docx` / `.pdf` → 文本，Word COM 优先、LibreOffice 兜底，
+  产物校验、不覆盖输入、按 mtime 缓存到 `_work/text/`。
+- `scripts/slx.py` —— `.slx` → 传递函数 / 增益 / 阶跃 / 求和参数清单。
+  解析 `BlockParameterDefaults`，修掉「分子显示 `?`」。
+- `scripts/image_prep.py` —— 插图裁四周白边（墨迹贴边就不裁）+ 按目标宽度整数倍放大 + 写 PNG dpi。
+- `scripts/validate_skill.py` —— 出包前 7 项静态自检。
+- `scripts/web_search.py` —— 联网核规范的 CLI；缺依赖时只报命令。
+- `tests/selftest.py` —— 5 个最小用例。
+
+### pipeline
+
+- 新增「接数据 → 算指标 → 写作体检」三个阶段，从 4 步变 7 步。
+- `--materials` 自动认指导书/模板/数据；`--data` / `--no-data` / `--data-tag`。
+- 输出增加 `scripts_used`，便于核对有没有绕路。
+
+### audit
+
+- 新增 **P13**：`[IMAGE_x]` 路径是否真实存在（缺图算 P0，卡闸门）+ 计划图表数与实际对账。
+- 新增 **P14**：交付目录里是否混进 `dbg*/test*/tmp*/.bak/_图表`。
+- P8 插图偏糊时直接给出 `image_prep.py` 的可执行命令。
+- 严重度表补 `P13=P0`、`P14=P1`。
+
+### 修复
+
+- `style_check` 图/表计数口径与 `audit` 统一：图 = `[IMAGE_]` ∪ 图题编号（含 `[CHART_..] 图X-X`），
+  表 = `[TABLE_]`。实战稿由「4 图 / 9 表」纠正为「18 图 / 8 表」。
+- `slx.py` 分子多项式加括号：`(0.055s+1)/(0.005s+1)` 不再被读成 `0.055s + 1/(…)`。
+- `sync_engine.py` 默认不覆盖比源更新的目标，加 `--dry-run` / `--force`，避免补丁被冲掉。
+- `handwrite_converter.py` 删掉硬编码的 `C:\Users\...` 字体目录（本来就是死代码）。
+- 交付目录清理：图表 png → `_work/图表/`，`.bak_style` → `_work/备份/`，逐页图 → `_work/_review/`。
+
+### 文档
+
+- `SKILL.md` 新增 8–14 条红线：禁装环境、禁造轮子、临时文件只进 `_work/`、缺料先问、
+  封面必问、实验缺席必问、交付说明标证据等级。
+- `references/agent-panel.md` 新增「必须问到的三件事」与证据分级表。
+- `references/workflow.md` 补数据/分析/插图/自检细节，改掉「手工写 Word COM」的旧指引。
+- `references/pitfalls.md` 新增 39–44 条（`.doc`、`.slx` 默认值、交付目录、缺图静默跳过、
+  图表计数、自己装环境）。
+
+## 0.2.0
+
+- 建立 skill 骨架：`engine/core` 引擎复制、`scripts` 流水线、`references` 方法论。
+- 关键词「作业」入口 + 三步提问；混装材料分类；模板样式契约；P0 闸门自检。
+- 采集 525 份真人报告生成写作基线。
+
+## 0.1.0
+
+- 从桌面 GUI 工具抽出 CLI：报告 DSL、图表、公式、手写体 PDF、Word 目录与分节页码。

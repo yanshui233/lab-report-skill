@@ -1,0 +1,33 @@
+# ---- 不入库（按「字体不入库」决策）----
+engine/字体/
+*.ttf
+*.otf
+
+# 语料（第三方报告文本，有版权风险；用 collect_corpus.py 重建）
+corpus/
+
+# 自测产物
+_t/
+_t2/
+_tp/
+测试/
+
+# 用户数据与配置
+config.json
+输出/
+交付/
+_work/
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
