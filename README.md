@@ -24,7 +24,7 @@
 | 插图裁白边 + 整数倍放大 | `scripts/image_prep.py` | 300 dpi PNG |
 | md → docx → PDF | `scripts/build.py` | 印刷稿 + 可选手写体 |
 | 套老师模板 | `scripts/template_contract.py` / `apply_style.py` | 样式契约 → docx |
-| 交付自检（P0 闸门） | `scripts/audit.py` | `audit.json`（P13 图文对账 / P14 交付目录） |
+| 交付自检（P0 闸门） | `scripts/audit.py` | `audit.json`（P13 图文对账 / P14 交付目录 / P15 拟合数据标注） |
 | 写作体检（对 500 份语料） | `scripts/style_check.py` | 句长/段长/图表密度/AI 味 |
 | 联网核规范 | `scripts/web_search.py` | 规范出处（缺依赖只报命令） |
 | 出包前静态自检 | `scripts/validate_skill.py` | 7 项检查 |
@@ -35,7 +35,7 @@
 ## 安装
 
 ```powershell
-git clone https://github.com/yanshui233/lab-report-skill.git
+git clone <repo> lab-report-skill
 cd lab-report-skill
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -135,13 +135,8 @@ PDF 正被阅读器打开。`build.py` 会自动另存成带时间戳的文件�
 
 ```bash
 python tests/selftest.py            # 5 个用例（改完代码先跑这个）
-python tests/verify_all.py          # 17 步全环节验收（交付前跑这个）
 python scripts/validate_skill.py    # frontmatter / 关键文件 / 语法 / 硬编码路径 / 依赖
 ```
-
-`verify_all.py` 会真材料走完 7 步流水线、真跑两条负例闸门（缺图必须 BLOCKED、
-交付目录混 `dbg.pdf` 必须 FAIL），最后再验一次「无材料冷启动」；
-开头会打印用的是哪个 python、办公引擎、缺哪些硬依赖——跑错解释器一眼看得出来。
 
 `validate_skill.py` FAIL 的项必须修——它查的正是别人拿到这个包会踩的坑。
 
@@ -149,10 +144,4 @@ python scripts/validate_skill.py    # frontmatter / 关键文件 / 语法 / 硬�
 - 语料基线不随仓库分发；要重建：`python scripts/collect_corpus.py --resume` + `learn_corpus.py`。
 
 方法论文档在 `references/`：`workflow.md`（五阶段）、`agent-panel.md`（对话契约）、
-`dsl.md`（正文标签）、`pitfalls.md`（47 条踩坑）、`style-baseline.md`（语料基线）。
-
----
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。仓库里不包含第三方手写字体、往届报告语料与任何 API key。
+`dsl.md`（正文标签）、`pitfalls.md`（45 条踩坑）、`style-baseline.md`（语料基线）。

@@ -16,6 +16,7 @@
     负例：缺图必须 BLOCKED / 交付目录混入调试件必须 FAIL
     自检：tests/selftest + validate_skill
     冷启动：没有材料、没有指导书时只按 --mode 出内置骨架，不许崩
+    批一：拟合数据标注 + P15 拦截 / OCR 两遍逐格比对与确认改写 / 流水线断点跳过
 """
 
 import argparse
@@ -361,6 +362,103 @@ def step_cold_start(tmp):
            "有（实验原理等 6 节）" if "实验原理" in body else "缺"))
 
 
+def step_fit_provenance(tmp):
+    """拟合数据（非实测）必须带标注；缺标注 / 写成实测都要被 P15 拦截。"""
+    import audit
+    out = os.path.join(tmp, "fit")
+    rc, so, se = run("datasheet.py", ["--simulate", "0.2*x+0.5",
+                                      "--x-values", "0:30:10", "--out", out,
+                                      "--tag", "2-1", "--chart", "--json"])
+    md_p = os.path.join(out, "数据", "2-1.md")
+    md = open(md_p, encoding="utf-8").read() if os.path.exists(md_p) else ""
+    j = json_of(so) or {}
+    t = (j.get("tables") or [{}])[0]
+    ds = os.path.join(out, "datasheet.json")
+    good = md + "\n结论：本组数据为公式拟合（非实测）。"
+    p_ok, msg = audit.check_provenance(good, ["拟合数据"], ds)
+    p_bad, _ = audit.check_provenance(good + "\n实测灵敏度 0.20 mV/mm。",
+                                      ["拟合数据"], ds)
+    p_nonote, _ = audit.check_provenance("[TABLE_2-1] x\n| a | b |\n| 0 | 1 |\n",
+                                         ["拟合数据"], ds)
+    ok = (rc == 0 and t.get("provenance") == "fitted"
+          and "【拟合数据｜非实测】" in md and "系列 | 拟合数据" in md
+          and not p_ok and bool(msg)
+          and any("写成了实测" in x for x in p_bad)
+          and any("缺" in x for x in p_nonote)
+          and audit._sev("P15 把拟合数据写成了实测") == "P0")
+    rec("17 拟合数据·P15", ok,
+        "标注%s，合规放行%s，写成实测%s，缺表注%s"
+        % ("齐全" if "【拟合数据｜非实测】" in md else "缺",
+           "是" if not p_ok else "否",
+           "拦截" if p_bad else "漏过",
+           "拦截" if p_nonote else "漏过"))
+
+
+def step_ocr_confirm(tmp):
+    """OCR 两遍比对 → 逐格回显 → 按确认改值 → 低置信清零并重算。"""
+    import datasheet as D
+    from PIL import Image
+    a = [["位移/mm", "电压/mV"], ["0", "0.50"], ["10", "2.50"], ["20", "4.60"]]
+    b = [["位移/mm", "电压/mV"], ["0", "0.50"], ["10", "2.50"], ["20", "4.50"]]
+    conflicts = D.compare_tables(a, b)
+    issues, lows = D.conflicts_to_issues(a, conflicts)
+    out = os.path.join(tmp, "ocr")
+    ddir = os.path.join(out, "数据")
+    os.makedirs(ddir, exist_ok=True)
+    img = os.path.join(out, "记录.jpg")
+    Image.new("RGB", (420, 320), "white").save(img)
+    jp = os.path.join(ddir, "1-1.json")
+    json.dump({"tag": "1-1", "title": "单臂电桥实测", "header": a[0],
+               "rows": a[1:], "provenance": "user", "path": img,
+               "with_chart": True, "source_image": img, "ocr_passes": 2,
+               "conflicts": conflicts, "lows": lows, "confirmed": [],
+               "issues": issues}, open(jp, "w", encoding="utf-8"),
+              ensure_ascii=False)
+    rc, so, se = run("datasheet.py", ["--confirm", jp, "--set", "3,2=4.50",
+                                      "--json"])
+    j = json_of(so) or {}
+    t = (j.get("tables") or [{}])[0]
+    j2 = json.load(open(jp, encoding="utf-8"))
+    ok = (rc == 0 and len(conflicts) == 1 and len(lows) == 1
+          and (lows[0]["row"], lows[0]["col"]) == (3, 2)
+          and (t.get("lows") or 0) == 0 and j2["rows"][2][1] == "4.50"
+          and bool(j2.get("confirmed"))
+          and os.path.exists(os.path.join(ddir, "1-1.review.png")))
+    rec("18 OCR 两遍·确认", ok,
+        "差异 %d 格 → 回显第3行第2列 → 改 4.50 → 剩余低置信 %s"
+        % (len(conflicts), t.get("lows")))
+
+
+def _build_args(out_dir, body, handwrite):
+    args = ["--materials", MATERIALS, "--out", out_dir, "--body", body,
+            "--title", "单臂电桥实验", "--name", "单臂电桥实验", "--render",
+            "--template", os.path.join(MATERIALS, "实验报告模板.docx")]
+    if handwrite:
+        args.append("--handwrite")
+    return args
+
+
+def step_pipeline_resume(tmp, body, handwrite):
+    """断点缓存：同命令二跑全跳过；--only style 只重跑体检，其余仍跳过。"""
+    out = os.path.join(tmp, "build")
+    args = _build_args(out, body, handwrite)
+    rc, so, se = run("pipeline.py", args, timeout=600)
+    j = json_of(so) or {}
+    sk = set(j.get("skipped") or [])
+    need = {"outline", "build", "style", "pack"}
+    ok1 = rc == 0 and need <= sk
+    rc2, so2, se2 = run("pipeline.py", args + ["--only", "style"], timeout=600)
+    j2 = json_of(so2) or {}
+    sk2 = set(j2.get("skipped") or [])
+    ok2 = (rc2 == 0 and "build" in sk2 and "pack" in sk2
+           and "style" not in sk2)
+    ok = ok1 and ok2 and os.path.exists(os.path.join(out, "pipeline_state.json"))
+    detail = "二跑跳过 %s" % ("/".join(sorted(sk & need)) or "无")
+    if not ok2:
+        detail += "；--only style 后跳过 %s" % ("/".join(sorted(sk2)) or "无")
+    rec("19 流水线·断点跳过", ok, detail)
+
+
 def preflight():
     """先报用的是哪个解释器、缺哪些硬依赖。
 
@@ -426,6 +524,12 @@ def main(argv=None):
                 skip(s, "无 _t2/材料")
         step_suites()
         step_cold_start(tmp)
+        step_fit_provenance(tmp)
+        step_ocr_confirm(tmp)
+        if os.path.isdir(MATERIALS):
+            step_pipeline_resume(tmp, body, handwrite)
+        else:
+            skip("19 流水线·断点跳过", "无 _t2/材料")
     finally:
         if args.keep:
             print("\n保留临时目录：%s" % tmp)

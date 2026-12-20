@@ -190,7 +190,7 @@ python scripts/image_prep.py 图片目录 --out _work/img --dpi 300 --width-cm 1
 写出 PNG 时把 dpi 元数据一起写进去，并把实际有效 dpi 报出来。
 真源图分辨率不够时会明确提示「回去用 Excel/MATLAB 重新导出」，而不是硬放大糊过去。
 
-默认排版按示例学院模板（A4，正文宋体小四，1.5 倍行距，首行缩进 2 字符，
+默认排版按三江学院机电学院模板（A4，正文宋体小四，1.5 倍行距，首行缩进 2 字符，
 图题表题五号居中）。**页面尺寸必须显式设成 A4**——python-docx 的默认模板是 Letter
 （21.59×27.94 cm），不设就导出成美国信纸，打印缩边、页数也不对。
 
@@ -262,7 +262,10 @@ python scripts/pipeline.py --materials 材料目录 --out 作业包 --body 正�
 |---|---|---|
 | 认材料、选指导书/模板 | 脚本 `intake.py` | `intake.json` + 要问的问题 |
 | 拆指导书、列问题清单 | 脚本 `outline.py` | `outline.json` / `骨架.md` / `素材.md` |
-| 数据接入（CSV/Excel/照片） | 脚本 `datasheet.py` | `数据/<编号>.md` |
+| 数据接入（CSV/Excel/照片） | 脚本 `datasheet.py` | `数据/<编号>.md` / `.json` / `.review.png` |
+| 拟合/模拟数据（用户同意后） | 脚本 `datasheet.py --simulate` | 带【拟合数据｜非实测】的表块 |
+| OCR 低置信格确认 | 用户看 `review.png` + 脚本 `--confirm --set` | 改值后的 `.md/.json` |
+| 断点续跑 / 阶段跳过 | 脚本 `pipeline.py` | `pipeline_state.json` |
 | 拟合、灵敏度、线性度 | 脚本 `analyze.py` | `分析.md` / `分析.json` |
 | 写正文 | **agent**（人也可以） | `正文.md` |
 | 插图预处理 | 脚本 `image_prep.py` | `_work/img/*.png` |

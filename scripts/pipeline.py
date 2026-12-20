@@ -15,23 +15,36 @@
     # 没有指导书（论文/课程设计）
     python scripts/pipeline.py --out 论文包 --mode paper --title 题目 --body 正文.md
 
+    # 断点续跑：同一命令再跑会跳过未变阶段；只重跑指定阶段 / 强制全部重跑
+    python scripts/pipeline.py ... --only build,style,pack
+    python scripts/pipeline.py ... --force
+
 产出（--out 目录）：
     intake.json                       材料判定与待确认问题
     骨架.md / 素材.md / outline.json   第一步的写作材料
-    交付/<名字>.pdf / .docx            成品
+    数据/<tag>.md .json .review.png   数据块、确认用元数据、OCR 复核图
+    分析.md / 分析.json               拟合与指标
+    pipeline_state.json               各阶段输入指纹（断点缓存）
+    交付/<名字>.pdf / .docx / 手写体  成品
     audit.json                         自检明细
-    作业包.zip                         打包（成品 + 正文 + 骨架 + 自检）
+    写作体检.json                       语料基线体检
+    作业包.zip                         打包（成品 + 正文 + 骨架 + 自检 + 数据）
+
+断点规则：每阶段算「输入指纹」，指纹没变且产物齐全就跳过（stderr 打 ↷，JSON skipped 列出）；
+--only 只重跑点名阶段（前置产物缺失会自动补跑），--force 忽略缓存全部重跑。
 
 为什么要有这个脚本：单跑 intake/outline/build/audit 四个脚本要记四套参数和四处路径，
 agent 很容易漏一步。这里把顺序和依赖钉死，漏正文就明确告诉你缺什么。
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +52,40 @@ PY = sys.executable
 sys.path.insert(0, HERE)
 
 DATA_EXT = (".csv", ".tsv", ".xlsx", ".xlsm")
+STATE_FILE = "pipeline_state.json"
+STAGES = ("intake", "outline", "data", "analyze", "build", "style", "pack")
+
+
+def _file_sig(path):
+    """文件指纹：路径 + 大小 + 修改时间纳秒。文件不存在也给出稳定值。"""
+    if not path:
+        return ["", -1, 0]
+    try:
+        st = os.stat(path)
+        return [os.path.abspath(path), int(st.st_size), int(st.st_mtime_ns)]
+    except OSError:
+        return [os.path.abspath(path), -1, 0]
+
+
+def _fingerprint(obj):
+    s = json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
+
+
+def load_state(out_dir):
+    try:
+        with open(os.path.join(out_dir, STATE_FILE), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_state(out_dir, state):
+    p = os.path.join(out_dir, STATE_FILE)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
 
 
 def run(script, args, quiet=False):
@@ -65,13 +112,12 @@ def stage_intake(args):
         return json.load(f)
 
 
-def resolve_inputs(args):
+def resolve_inputs(args, intake=None, run_intake=True):
     """把 --guide/--template/--mode 与 intake 的判定合成一套确定输入。
 
     显式参数永远优先：用户点名了指导书就不该被自动分类推翻。
     """
-    intake = None
-    if args.materials and not args.no_intake:
+    if run_intake and args.materials and not args.no_intake and intake is None:
         intake = stage_intake(args)
 
     guide = args.guide
@@ -383,7 +429,7 @@ MODE_TITLE = {
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="材料/指导书 → 成品包")
+    ap = argparse.ArgumentParser(description="材料/指导书 → 成品包（带断点缓存）")
     ap.add_argument("--guide", help="指导书 .docx/.pdf/.txt；不给就从 --materials 里自动找")
     ap.add_argument("--materials", action="append", default=[],
                     help="混装材料目录或文件，可重复；自动分类后再决定流程")
@@ -403,13 +449,52 @@ def main(argv=None):
                     help="数据文件（csv/tsv/xlsx），可重复；不给就从材料里自动找")
     ap.add_argument("--data-tag", default="", help="数据表编号，如 2-1")
     ap.add_argument("--no-data", action="store_true", help="只出骨架，不接数据")
+    ap.add_argument("--force", action="store_true",
+                    help="忽略断点缓存，所有阶段全部重跑")
+    ap.add_argument("--only", default="",
+                    help="只重跑这些阶段（逗号分隔）：%s；其余阶段未变就跳过"
+                         % ",".join(STAGES))
     args = ap.parse_args(argv)
+
+    only = {x.strip() for x in re.split(r"[,，\s]+", args.only or "") if x.strip()}
+    bad = sorted(only - set(STAGES))
+    if bad:
+        print("--only 不认识的阶段：%s（可选：%s）" % ("、".join(bad), ",".join(STAGES)),
+              file=sys.stderr)
+        return 2
 
     for m in args.materials:
         if not os.path.exists(m):
             print("找不到材料：%s" % m, file=sys.stderr)
             return 1
     os.makedirs(args.out, exist_ok=True)
+
+    state = load_state(args.out)
+    skipped = []
+
+    def decide(key, fp, ready):
+        """run = 要跑；skip = 指纹没变且产物齐全，直接复用。"""
+        if only:
+            if key in only:
+                return "run"
+            return "skip" if ready() else "run"   # 前置产物缺失就自动补跑
+        if args.force:
+            return "run"
+        old = (state.get(key) or {}).get("fp")
+        if old and old == fp and ready():
+            return "skip"
+        return "run"
+
+    def mark(key, fp, **extra):
+        rec = {"fp": fp, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        rec.update(extra)
+        state[key] = rec
+        save_state(args.out, state)
+
+    def note_skip(key, detail=""):
+        skipped.append(key)
+        print("      ↷ %s 未变，跳过%s" % (key, ("：" + detail) if detail else ""),
+              file=sys.stderr)
 
     # ── 先定步骤，再按步骤走：这样进度号是准的 ──
     with_intake = bool(args.materials) and not args.no_intake
@@ -432,9 +517,23 @@ def main(argv=None):
 
     # ── 阶段 0：认材料 ──
     intake = None
+    fp_intake = _fingerprint({
+        "materials": [[m, _file_sig(m)] for m in args.materials],
+        "no_intake": bool(args.no_intake),
+    })
+    intake_path = os.path.join(args.out, "intake.json")
     if with_intake:
         step("认材料")
-        intake, guide, template, mode = resolve_inputs(args)
+        if decide("intake", fp_intake, lambda: os.path.exists(intake_path)) == "skip":
+            with open(intake_path, encoding="utf-8") as f:
+                intake = json.load(f)
+            intake, guide, template, mode = resolve_inputs(args, intake=intake,
+                                                           run_intake=False)
+            note_skip("intake", "沿用 intake.json")
+        else:
+            intake, guide, template, mode = resolve_inputs(args)
+            if intake is not None:
+                mark("intake", fp_intake)
         if intake and intake.get("summary"):
             print("      %s" % "、".join("%s×%d" % (k, v)
                                         for k, v in intake["summary"].items()),
@@ -453,7 +552,25 @@ def main(argv=None):
 
     # ── 阶段 1：拆指导书 / 出内置骨架 ──
     step("定骨架")
-    outline = stage_outline(args, guide, mode)
+    outline_path = os.path.join(args.out, "outline.json")
+    fp_outline = _fingerprint({
+        "guide": _file_sig(guide) if guide else None,
+        "mode": mode, "title": args.title, "out": os.path.abspath(args.out),
+    })
+
+    def outline_ready():
+        return all(os.path.exists(os.path.join(args.out, f))
+                   for f in ("outline.json", "骨架.md", "素材.md"))
+
+    if decide("outline", fp_outline, outline_ready) == "skip":
+        with open(outline_path, encoding="utf-8") as f:
+            outline = json.load(f)
+        note_skip("outline", "沿用 骨架.md / 素材.md")
+    else:
+        outline = stage_outline(args, guide, mode)
+        if not outline:
+            return 2
+        mark("outline", fp_outline)
     if not outline:
         return 2
     nexp = len(outline.get("experiments") or [])
@@ -466,7 +583,21 @@ def main(argv=None):
     data_res, data_brief, analyze_res = None, [], None
     if data_files:
         step("接数据")
-        data_res, used_files = stage_data(args, intake)
+        ds_path = os.path.join(args.out, "datasheet.json")
+        used_files = list(data_files)
+        fp_data = _fingerprint({
+            "files": [_file_sig(p) for p in data_files],
+            "tag": args.data_tag, "chart": True,
+        })
+        if decide("data", fp_data, lambda: os.path.exists(ds_path)) == "skip":
+            with open(ds_path, encoding="utf-8") as f:
+                data_res = json.load(f)
+            used_files = (state.get("data") or {}).get("files") or used_files
+            note_skip("data", "沿用 datasheet.json / 数据/*.md")
+        else:
+            data_res, used_files = stage_data(args, intake)
+            if data_res:
+                mark("data", fp_data, files=used_files)
         if data_res:
             blocks = [r for r in (data_res.get("tables") or []) if r.get("md")]
             print("      %d 份数据 → 数据/*.md（%s）"
@@ -474,10 +605,29 @@ def main(argv=None):
                   file=sys.stderr)
             bad = [r for r in (data_res.get("tables") or []) if r.get("issues")]
             for r in bad:
-                print("      ! %s：%s" % (os.path.basename(r.get("path", "?")),
+                print("      ! %s：%s" % (os.path.basename(r.get("path") or "?"),
                                           "；".join(r["issues"])), file=sys.stderr)
+
         step("算指标")
-        analyze_res, data_brief = stage_analyze(args, used_files or data_files)
+        an_md = os.path.join(args.out, "分析.md")
+        an_json = os.path.join(args.out, "分析.json")
+        fp_an = _fingerprint({
+            "files": [_file_sig(p) for p in (used_files or data_files)],
+            "tag": args.data_tag,
+        })
+
+        def analyze_ready():
+            return os.path.exists(an_md) and os.path.exists(an_json)
+
+        if decide("analyze", fp_an, analyze_ready) == "skip":
+            with open(an_json, encoding="utf-8") as f:
+                data_brief = (json.load(f) or {}).get("files") or []
+            analyze_res = {"md": an_md, "files": data_brief}
+            note_skip("analyze", "沿用 分析.md")
+        else:
+            analyze_res, data_brief = stage_analyze(args, used_files or data_files)
+            if analyze_res:
+                mark("analyze", fp_an)
         if analyze_res:
             for f in data_brief:
                 if f.get("skip"):
@@ -501,19 +651,25 @@ def main(argv=None):
             "骨架": os.path.join(args.out, "骨架.md"),
             "素材": os.path.join(args.out, "素材.md"),
             "questions": questions,
+            "skipped": skipped,
             "next": "按 骨架.md 写 正文.md，然后 --body 正文.md 再跑一次",
         }
         if data_res:
             payload["数据"] = os.path.join(args.out, "数据")
             payload["datasheet"] = os.path.join(args.out, "datasheet.json")
+            payload["data_provenance"] = data_res.get("provenance")
+            payload["data_notice"] = data_res.get("notice") or ""
             payload["data_issues"] = [{"file": r.get("path"), "issues": r.get("issues")}
                                       for r in (data_res.get("tables") or [])
                                       if r.get("issues")]
+            payload["ocr_targets"] = [r for r in (data_res.get("tables") or [])
+                                      if r.get("lows") or r.get("review_png")]
         if analyze_res:
             payload["分析"] = analyze_res["md"]
             payload["分析指标"] = data_brief
         if intake:
-            payload["ocr_targets"] = intake.get("ocr_targets") or []
+            payload["ocr_targets"] = payload.get("ocr_targets") or \
+                (intake.get("ocr_targets") or [])
             payload["intake"] = os.path.join(args.out, "intake.json")
         print(json.dumps(payload, ensure_ascii=False, indent=1))
         if questions:
@@ -527,27 +683,93 @@ def main(argv=None):
         print("找不到正文：%s" % args.body, file=sys.stderr)
         return 2
     step("排版导出")
-    report = stage_build(args, template, title)
-    if not report:
-        print("排版失败，见上面的错误输出", file=sys.stderr)
-        return 3
+    report = None
+    fp_build = _fingerprint({
+        "body": _file_sig(args.body), "title": title, "name": args.name,
+        "cover": _file_sig(args.cover) if args.cover else None,
+        "template": _file_sig(template) if template else None,
+        "style": _file_sig(args.style) if args.style else None,
+        "handwrite": bool(args.handwrite), "render": bool(args.render),
+        "out": os.path.abspath(args.out),
+        "datasheet": _file_sig(os.path.join(args.out, "datasheet.json")),
+        "analysis": _file_sig(os.path.join(args.out, "分析.md")),
+    })
+
+    def build_ready():
+        old = (state.get("build") or {}).get("result") or {}
+        pdf, docx, hw = old.get("pdf"), old.get("docx"), old.get("handwrite_pdf")
+        if not (pdf and os.path.exists(pdf) and docx and os.path.exists(docx)):
+            return False
+        if args.handwrite and not (hw and os.path.exists(hw)):
+            return False
+        return True
+
+    build_ran = False
+    if decide("build", fp_build, build_ready) == "skip":
+        report = state["build"]["result"]
+        note_skip("build", "沿用上次成品 %s" % os.path.basename(report.get("pdf") or "?"))
+    else:
+        report = stage_build(args, template, title)
+        if not report:
+            print("排版失败，见上面的错误输出", file=sys.stderr)
+            return 3
+        build_ran = True
+        mark("build", fp_build, result=report)
 
     # 自检明细单独落一份，方便回看
-    if report.get("audit"):
+    if report.get("audit") and (build_ran or
+                                not os.path.exists(os.path.join(args.out, "audit.json"))):
         with open(os.path.join(args.out, "audit.json"), "w", encoding="utf-8") as f:
             json.dump(report["audit"], f, ensure_ascii=False, indent=1)
 
     # ── 阶段 3：写作体检 + 打包 ──
     step("写作体检")
-    style = stage_style(args)
+    st_path = os.path.join(args.out, "写作体检.json")
+    fp_style = _fingerprint({"body": _file_sig(args.body)})
+    style = None
+    if decide("style", fp_style, lambda: os.path.exists(st_path)) == "skip":
+        with open(st_path, encoding="utf-8") as f:
+            style = json.load(f)
+        note_skip("style", "沿用 写作体检.json")
+    else:
+        style = stage_style(args)
+        if style:
+            mark("style", fp_style)
     if style:
         print("      %s" % _style_line(style), file=sys.stderr)
 
     step("打包")
-    zp, n = stage_pack(args, outline, report)
+    zp = os.path.join(args.out, "作业包.zip")
+    fp_pack = _fingerprint({
+        "pdf": _file_sig(report.get("pdf")), "docx": _file_sig(report.get("docx")),
+        "handwrite_pdf": _file_sig(report.get("handwrite_pdf")),
+        "body": _file_sig(args.body),
+        "datasheet": _file_sig(os.path.join(args.out, "datasheet.json")),
+        "analysis": _file_sig(os.path.join(args.out, "分析.md")),
+        "audit": _file_sig(os.path.join(args.out, "audit.json")),
+        "style": _file_sig(st_path),
+        "intake": _file_sig(intake_path),
+        "outline": _file_sig(outline_path),
+    })
+    n = 0
+    if decide("pack", fp_pack, lambda: os.path.exists(zp)) == "skip":
+        n = (state.get("pack") or {}).get("items") or 0
+        note_skip("pack", "沿用 作业包.zip")
+    else:
+        zp, n = stage_pack(args, outline, report)
+        mark("pack", fp_pack, items=n)
 
     verdict = report.get("verdict")
     blocked = report.get("gate") == "BLOCKED"
+    prov = (data_res or {}).get("provenance") or {}
+    fitted_n = int(prov.get("fitted") or 0)
+    if fitted_n:
+        data_source = ("含 %d 份拟合数据（非实测）；正文、图注、交付说明必须写明「拟合」，"
+                       "不得当作实测值" % fitted_n)
+    elif data_res:
+        data_source = "全部为用户提供的数据"
+    else:
+        data_source = None
     summary = {
         "pdf": report.get("pdf"),
         "docx": report.get("docx"),
@@ -567,7 +789,10 @@ def main(argv=None):
         "数据": (analyze_res or {}).get("md") or (
             os.path.join(args.out, "数据") if data_res else None),
         "分析指标": data_brief or None,
+        "数据来源": data_source,
+        "data_provenance": prov or None,
         "写作体检": _style_brief(style),
+        "skipped": skipped,
         "scripts_used": sorted({s for s in
                                 ("intake.py" if with_intake else "",
                                  "outline.py", "datasheet.py" if data_res else "",

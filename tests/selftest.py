@@ -12,6 +12,9 @@
     datasheet_csv     CSV → [TABLE_x] + [CHART_x] 块
     audit_gate        P13 图数对账、缺图检测、严重度映射与闸门
     style_count       图/表计数口径与 audit 一致
+    fit_provenance    拟合数据标注 + P15 拦截「缺表注 / 写成实测」
+    ocr_confirm       OCR 两遍逐格比对 → 回显 → --confirm 改值重算
+    pipeline_resume   流水线断点缓存：二跑跳过、--force 全量重跑
 
 设计原则：不联网、不依赖用户材料；需要外部样本的用例找不到就 SKIP 并说明原因。
 """
@@ -145,12 +148,116 @@ def test_style_count(tmp):
     return "PASS", "图 2 / 表 1，与 audit 一致"
 
 
+def test_fit_provenance(tmp):
+    """拟合数据必须自带标注，P15 要能拦住「没标」和「写成实测」。"""
+    import audit
+    out = os.path.join(tmp, "fit")
+    rc, so, se = run("datasheet.py", ["--simulate", "0.2*x+0.5",
+                                      "--x-values", "0,10,20,30",
+                                      "--tag", "2-1", "--chart", "--out", out])
+    md_path = os.path.join(out, "数据", "2-1.md")
+    if rc != 0 or not os.path.exists(md_path):
+        return "FAIL", "rc=%d %s" % (rc, (se or "").strip()[:120])
+    md = open(md_path, encoding="utf-8").read()
+    if "【拟合数据｜非实测】" not in md:
+        return "FAIL", "表注缺【拟合数据｜非实测】"
+    if "系列 | 拟合数据" not in md:
+        return "FAIL", "图例没写「拟合数据」"
+    ds = json.load(open(os.path.join(out, "datasheet.json"), encoding="utf-8"))
+    if (ds.get("provenance") or {}).get("fitted") != 1:
+        return "FAIL", "datasheet.json provenance 不对：%s" % ds.get("provenance")
+    if audit._sev("P15 把拟合数据写成了实测") != "P0":
+        return "FAIL", "P15 不是 P0"
+    ds_path = os.path.join(out, "datasheet.json")
+    good = md + "\n结论：本组数据为按公式拟合，非实测。\n"
+    probs, ok_msg = audit.check_provenance(good, ["拟合数据"], ds_path)
+    if probs or not ok_msg:
+        return "FAIL", "合规正文被误报：%s" % probs
+    bad_note = "[TABLE_2-1] 拟合数据\n| 位移/mm | 电压/mV |\n| 0 | 0.5 |\n"
+    probs2, _ = audit.check_provenance(bad_note, ["拟合数据"], ds_path)
+    if not any("缺" in x for x in probs2):
+        return "FAIL", "缺表注没被拦住：%s" % probs2
+    probs3, _ = audit.check_provenance(
+        good + "\n本实验实测灵敏度为 0.2 mV/mm。", ["拟合数据"], ds_path)
+    if not any("写成了实测" in x for x in probs3):
+        return "FAIL", "正文写成实测没被拦住：%s" % probs3
+    return "PASS", "标注齐全；缺表注 / 写成实测均被 P15 拦截"
+
+
+def test_ocr_confirm(tmp):
+    """两遍读数不一致 → 逐格回显 → --confirm --set 改值重算。"""
+    import datasheet as D
+    from PIL import Image
+    a = [["位移/mm", "电压/mV"], ["0", "0.50"], ["10", "2.50"], ["20", "4.60"]]
+    b = [["位移/mm", "电压/mV"], ["0", "0.50"], ["10", "2.50"], ["20", "4.50"]]
+    conflicts = D.compare_tables(a, b)
+    if len(conflicts) != 1 or (conflicts[0]["r"], conflicts[0]["c"]) != (3, 1):
+        return "FAIL", "逐格比对结果不对：%s" % conflicts
+    issues, lows = D.conflicts_to_issues(a, conflicts)
+    if len(lows) != 1 or (lows[0]["row"], lows[0]["col"]) != (3, 2):
+        return "FAIL", "低置信格定位不对：%s" % lows
+    out = os.path.join(tmp, "ocr")
+    ddir = os.path.join(out, "数据")
+    os.makedirs(ddir, exist_ok=True)
+    img = os.path.join(out, "src.jpg")
+    im = Image.new("RGB", (420, 320), "white")
+    im.save(img)
+    jp = os.path.join(ddir, "1-1.json")
+    with open(jp, "w", encoding="utf-8") as f:
+        json.dump({"tag": "1-1", "title": "单臂电桥实测", "header": a[0],
+                   "rows": a[1:], "provenance": "user", "path": img,
+                   "with_chart": True, "source_image": img, "ocr_passes": 2,
+                   "conflicts": conflicts, "lows": lows, "confirmed": [],
+                   "issues": issues}, f, ensure_ascii=False)
+    rc, so, se = run("datasheet.py", ["--confirm", jp, "--set", "3,2=4.50", "--json"])
+    if rc != 0:
+        return "FAIL", "confirm rc=%d %s" % (rc, (se or "").strip()[:120])
+    res = json.loads(so[so.find("{"):])
+    t = (res.get("tables") or [{}])[0]
+    if str((t.get("lows") or 0)) != "0":
+        return "FAIL", "确认后还有 %s 格低置信" % t.get("lows")
+    j2 = json.load(open(jp, encoding="utf-8"))
+    if j2["rows"][2][1] != "4.50":
+        return "FAIL", "改值没写回：%s" % j2["rows"][2]
+    if not j2.get("confirmed"):
+        return "FAIL", "confirmed 没记录"
+    if not os.path.exists(os.path.join(ddir, "1-1.review.png")):
+        return "FAIL", "OCR 复核图没生成"
+    return "PASS", "命中第3行第2列 → 改值 4.50 → 低置信清零 + 复核图已出"
+
+
+def test_pipeline_resume(tmp):
+    """断点缓存：第二次跑同一命令要跳过未变阶段，--force 才全部重跑。"""
+    out = os.path.join(tmp, "resume")
+    base = ["--out", out, "--mode", "experiment", "--title", "断点测试"]
+    rc1, so1, se1 = run("pipeline.py", base)
+    j1 = json.loads(so1[so1.find("{"):]) if "{" in so1 else {}
+    if rc1 != 0 or j1.get("stage") != "outline-ready":
+        return "FAIL", "首跑 rc=%d %s" % (rc1, (se1 or "").strip()[:100])
+    if j1.get("skipped"):
+        return "FAIL", "首跑不该跳过任何阶段：%s" % j1.get("skipped")
+    rc2, so2, se2 = run("pipeline.py", base)
+    j2 = json.loads(so2[so2.find("{"):]) if "{" in so2 else {}
+    if rc2 != 0 or "outline" not in (j2.get("skipped") or []):
+        return "FAIL", "二跑没跳过 outline：%s" % j2.get("skipped")
+    rc3, so3, se3 = run("pipeline.py", base + ["--force"])
+    j3 = json.loads(so3[so3.find("{"):]) if "{" in so3 else {}
+    if rc3 != 0 or j3.get("skipped"):
+        return "FAIL", "--force 还跳过：%s" % j3.get("skipped")
+    if not os.path.exists(os.path.join(out, "pipeline_state.json")):
+        return "FAIL", "没写 pipeline_state.json"
+    return "PASS", "二跑跳过 outline，--force 全量重跑"
+
+
 TESTS = [
     ("office_doc", test_office_doc),
     ("outline_modes", test_outline_modes),
     ("datasheet_csv", test_datasheet_csv),
     ("audit_gate", test_audit_gate),
     ("style_count", test_style_count),
+    ("fit_provenance", test_fit_provenance),
+    ("ocr_confirm", test_ocr_confirm),
+    ("pipeline_resume", test_pipeline_resume),
 ]
 
 

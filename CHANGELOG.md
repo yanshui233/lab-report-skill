@@ -1,5 +1,47 @@
 # CHANGELOG
 
+## 0.4.0
+
+批一：数据来源可追溯 + OCR 逐格确认 + 流水线断点续跑。
+
+### 数据来源（批一 ①）
+
+- `datasheet.py` 新增 `--simulate "0.2*x+0.5" --x-values 0:30:10 --x-label 位移/mm
+  --y-label 电压/mV [--noise 0.01 --seed 0 --decimals 2]`：用户没给实测数据、明确同意拟合时使用。
+  只允许数字、`x`、四则/乘方和 `sin/cos/tan/exp/log/sqrt/abs`，不 eval 任意代码。
+- 拟合数据强制标注：表注 `【拟合数据｜非实测】`、图例 `系列 | 拟合数据`、`provenance=fitted`，
+  写入 `数据/<tag>.json` 与 `datasheet.json.provenance/notice`。
+- `audit.py` 新增 **P15（P0）**：`provenance=fitted` 的表缺标注、整份全是拟合数据时正文/PDF
+  出现“实测/实验测得”（否定说法除外），一律 BLOCKED。检查逻辑抽成 `check_provenance()`
+  便于单测。
+- `pipeline.py` 返回 JSON 新增 `数据来源` / `data_provenance` / `data_notice`，交付说明必须照写。
+
+### OCR 两遍交叉核对（批一 ②）
+
+- `datasheet.py` 默认 `--ocr-passes 2`：同一张照片用两套独立提示词读两遍，
+  `compare_tables()` 逐格比对；不一致或读到 `?` 的格写入 issues
+  （“第 N 行「列名」两遍读数不一致：读到 X / 另读 Y…请对照原照片确认”）。
+- 每份数据落 `数据/<tag>.json`（表头/行/来源/冲突格/已确认格）与 `数据/<tag>.review.png`
+  复核图（左原照片、右转好的表、差异格标黄、底部写改法）。
+- 新增 `--confirm 数据/<tag>.json --set 行,列=值`（可重复）：改值后重新拟合、重写 `.md/.json`、
+  清除已确认格的低置信状态并刷新复核图；行/列从 1 数、不含表头。
+
+### 流水线断点与进度（批一 ④）
+
+- `pipeline.py` 新增 `pipeline_state.json`：记录每个阶段（intake/outline/data/analyze/build/
+  style/pack）的输入指纹与产物。同命令重跑，指纹未变且产物齐全就跳过，stderr 打
+  `↷ xxx 未变，跳过`，返回 JSON 的 `skipped` 列出跳过阶段。
+- 新增 `--force`（全部重跑）、`--only build,style,pack`（只重跑指定阶段，前置缺失自动补跑）。
+- 阶段进度 `[n/total] 阶段名 …` 保留；`build` 结果缓存后二次运行不再重复导 PDF。
+
+### 测试与文档
+
+- `tests/selftest.py`：5 → 8 用例（新增 fit_provenance / ocr_confirm / pipeline_resume）。
+- `tests/verify_all.py`：17 → 20 步（新增 17 拟合数据·P15 / 18 OCR 两遍·确认 /
+  19 流水线·断点跳过），实测 20 通过 0 失败 0 跳过。
+- 更新 `SKILL.md`（红线 15/16、命令示例）、`references/agent-panel.md`（拟合先问后标、
+  OCR 回显确认）、`references/workflow.md`、`references/pitfalls.md`（48–50）。
+
 ## 0.3.1
 
 交付前全环节验收：真材料走完 7 步流水线 + 两条负例闸门 + 冷启动，一条命令出成绩单。

@@ -87,9 +87,18 @@ python scripts/intake.py --materials 材料目录 --out 作业包
 python scripts/outline.py 指导书.docx --out 作业包
 python scripts/outline.py --mode course-design --out 课设包   # 无指导书
 
-# 4) 数据接入：CSV/Excel 直读，手写照片走识图，统一校验 + 拟合
+# 4) 数据接入：CSV/Excel 直读，手写照片走识图（默认两遍逐格交叉核对），统一校验 + 拟合
 python scripts/datasheet.py --dir 数据 --out 作业包 --chart
 python scripts/datasheet.py --images 记录/*.jpg --out 作业包 --tag 1-1 --ocr --chart
+python scripts/datasheet.py --images 记录/*.jpg --out 作业包 --tag 1-1 --ocr --ocr-passes 2
+
+# 4a) 用户没有数据、明确同意拟合时（生成的表带【拟合数据｜非实测】，图例「拟合数据」，P15 会查）
+python scripts/datasheet.py --simulate "0.2*x+0.5" --x-values 0:30:10 \
+        --x-label 位移/mm --y-label 电压/mV --out 作业包 --tag 2-1 --chart
+
+# 4b) OCR 两遍读数不一致：把 issues 里的“第 N 行第 M 列=…/另读…”回显给用户，
+#     用户对照照片确认后改值重算（行/列从 1 数、不含表头；数据/<编号>.review.png 是复核图）
+python scripts/datasheet.py --confirm 作业包/数据/1-1.json --set 3,2=2.06
 
 # 5) 数据处理：拟合/灵敏度/线性度/回差/不确定度
 python scripts/analyze.py data.csv --x 0 --y 1 --unit-x mm --unit-y mV
@@ -220,7 +229,7 @@ lab-report/
 │   ├── style-baseline.md 人写报告的量化基线（语料统计结论）
 │   ├── related-projects.md 同类项目侦察与可借用经验
 │   ├── dsl.md            正文标签语法
-│   ├── pitfalls.md       45 条踩坑（症状→原因→处理）
+│   ├── pitfalls.md       50 条踩坑（症状→原因→处理）
 │   └── sources.md        规范出处（各校规范 / 国标 / 讲义链接）
 ├── corpus/              style_profile.json / .md / texts.jsonl.gz（本地语料，不随技能分发）
 └── assets/cover-template.json
@@ -231,8 +240,9 @@ lab-report/
 改完脚本不要直接交付，先跑两条：
 
 ```bash
-python tests/selftest.py          # 5 个用例：.doc 转换 / 三种骨架 / 数据块 / 闸门 / 图表计数
+python tests/selftest.py          # 8 个用例：.doc/骨架/数据块/闸门/图表计数/拟合标注/OCR确认/断点
 python scripts/validate_skill.py  # frontmatter、关键文件、语法、硬编码路径、依赖清单
+python tests/verify_all.py        # 交付前全环节验收（20 步，含真材料出稿）
 ```
 
 `validate_skill.py` 报 FAIL 的项必须修——它查的正是「别人拿到这个包会踩的坑」

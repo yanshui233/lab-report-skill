@@ -41,7 +41,7 @@ REF_RE = re.compile(r"(图|表)\s*(\d+)(?:[-－.．](\d+))?")
 
 # 检查项编号 → 严重度。P0 硬闸门：不过就别交。
 SEVERITY = {
-    "P1": "P0", "P9": "P0", "P6": "P0", "P3": "P0", "P13": "P0",
+    "P1": "P0", "P9": "P0", "P6": "P0", "P3": "P0", "P13": "P0", "P15": "P0",
     "P2": "P1", "P10": "P1", "P4": "P1", "P5": "P1", "P14": "P1",
     "P7": "P2", "P8": "P2", "P11": "P2",
 }
@@ -183,8 +183,73 @@ def _plan_count(md, kind):
     return len(nums)
 
 
+def _md_table_block(md, tag):
+    """抠出正文里 [TABLE_<tag>] 开头的整块（含表注），到下一个标签为止。"""
+    if not md or not tag:
+        return None
+    pat = r"^\[TABLE[_ ]%s\][^\n]*\n(.*?)(?=^\[|\Z)" % re.escape(str(tag))
+    m = re.search(pat, md, re.M | re.S)
+    if not m:
+        return None
+    return m.group(0)
+
+
+# 把拟合数据写成实测的说法：排除「非实测 / 不是实测 / 并非实测」这类否定
+CLAIM_RE = re.compile(r"(?<![非是不])实测|实验测得|实际测量")
+
+
+def check_provenance(md_txt, texts, ds_path):
+    """P15：拟合数据必须带【拟合数据｜非实测】标注，且不许写成实测。
+
+    md_txt: 正文 markdown（可为空）；texts: PDF 每页文本列表。
+    返回 (problems, ok_msg)；没有 datasheet 或没有拟合数据时为 ([], None/全用户)。
+    """
+    if not ds_path or not os.path.exists(ds_path):
+        return [], None
+    with open(ds_path, encoding="utf-8") as f:
+        ds = json.load(f)
+    tables = ds.get("tables") or []
+    fitted = [t for t in tables if t.get("provenance") == "fitted"]
+    user_n = sum(1 for t in tables if t.get("provenance") != "fitted")
+    if not fitted:
+        return [], "P15 数据来源：全部为用户提供的数据（无拟合）"
+    pdf_txt = "\n".join(texts or [])
+    problems = []
+    # 1) 每张拟合表都要带【拟合数据｜非实测】表注
+    for t in fitted:
+        tag = str(t.get("tag") or "")
+        if md_txt:
+            blk = _md_table_block(md_txt, tag)
+            if blk is None:
+                problems.append("拟合表 %s 没出现在正文" % (tag or "?"))
+            elif "拟合" not in blk or "非实测" not in blk:
+                problems.append("表 %s 缺【拟合数据｜非实测】表注" % tag)
+        elif "拟合" not in pdf_txt:
+            problems.append("PDF 里完全没提「拟合数据」")
+            break
+    # 2) 整份都是拟合数据时，正文/PDF 不许出现“实测/实验测得”
+    if user_n == 0:
+        bad = []
+        for label, txt in (("正文", md_txt), ("PDF", pdf_txt)):
+            txt = txt or ""
+            for m in CLAIM_RE.finditer(txt):
+                s = max(0, m.start() - 14)
+                e = min(len(txt), m.end() + 14)
+                bad.append("%s「…%s…」" % (label, re.sub(r"\s+", "", txt[s:e])))
+                if len(bad) >= 4:
+                    break
+            if len(bad) >= 4:
+                break
+        if bad:
+            problems.append("把拟合数据写成了实测：" + "；".join(bad[:4]))
+    if problems:
+        return problems, None
+    return [], ("P15 数据来源标注齐全：%d 份拟合数据均标明「拟合数据｜非实测」"
+                % len(fitted))
+
+
 def audit(pdf, docx=None, markdown=None, tol=2, render=False, render_dir=None,
-          expect_body_pt=12.0):
+          expect_body_pt=12.0, datasheet=None):
     import fitz
 
     res = {"file": pdf, "pages": 0, "fail": [], "warn": [], "pass": [], "stats": {}}
@@ -479,6 +544,33 @@ def audit(pdf, docx=None, markdown=None, tol=2, render=False, render_dir=None,
     except Exception as e:
         res["warn"].append("P14 交付目录检查失败：%s" % e)
 
+    # ── P15 数据来源：拟合数据（非实测）必须标注，不许写成实测 ──
+    try:
+        ds_path = datasheet
+        if not ds_path and markdown:
+            c = os.path.join(os.path.dirname(os.path.abspath(markdown)),
+                             "datasheet.json")
+            if os.path.exists(c):
+                ds_path = c
+        md_txt = open(markdown, encoding="utf-8").read() if markdown else ""
+        if ds_path and os.path.exists(ds_path):
+            with open(ds_path, encoding="utf-8") as f:
+                ds = json.load(f)
+            tables = ds.get("tables") or []
+            res["stats"]["provenance"] = {
+                "user": sum(1 for t in tables if t.get("provenance") != "fitted"),
+                "fitted": sum(1 for t in tables if t.get("provenance") == "fitted"),
+            }
+            probs, ok_msg = check_provenance(md_txt, texts, ds_path)
+            if probs:
+                res["fail"].append("P15 " + "；".join(probs))
+            elif ok_msg:
+                res["pass"].append(ok_msg)
+        elif markdown:
+            res["pass"].append("P15 未发现 datasheet.json，按用户数据/无数据表处理")
+    except Exception as e:
+        res["warn"].append("P15 数据来源检查失败：%s" % e)
+
     # ── 结论 ──
     sev_rank = {"P0": 0, "P1": 1, "P2": 2}
     res["fail"].sort(key=lambda s: sev_rank.get(_sev(s), 1))
@@ -498,11 +590,13 @@ def main(argv=None):
     ap.add_argument("--render", action="store_true",
                     help="逐页出图 + 生成缩略图总览到 pdf 旁边的 _review/")
     ap.add_argument("--render-dir", default=None)
+    ap.add_argument("--datasheet", default=None, help="datasheet.json（默认找正文旁的）")
     ap.add_argument("--json", action="store_true", help="只输出 JSON")
     args = ap.parse_args(argv)
 
     res = audit(args.pdf, args.docx, args.markdown,
-                render=args.render, render_dir=args.render_dir)
+                render=args.render, render_dir=args.render_dir,
+                datasheet=args.datasheet)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["verdict"] == "PASS" else 1
