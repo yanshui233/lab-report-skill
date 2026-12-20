@@ -55,6 +55,42 @@ FONTS = [
 ]
 
 
+# 宿主目录约定：不同 agent 扫描技能的位置不一样，安装/排障时按宿主给出
+# 真实路径。dsh 和通用 agents 还支持项目级目录（装在项目里随仓库走）。
+HOSTS = {
+    "workbuddy": {"label": "WorkBuddy", "user": (".workbuddy", "skills", "lab-report"),
+                  "project": None},
+    "codex": {"label": "Codex", "user": (".codex", "skills", "lab-report"),
+              "project": None},
+    "dsh": {"label": "dsh", "user": (".dsh", "skills", "lab-report"),
+            "project": (".dsh", "skills", "lab-report")},
+    "agents": {"label": "通用 agents", "user": (".agents", "skills", "lab-report"),
+               "project": (".agents", "skills", "lab-report")},
+}
+
+
+def host_info(host, project_dir=None):
+    """返回宿主技能目录、字体目录、安装命令；宿主名不合法返回 None。"""
+    meta = HOSTS.get(host or "")
+    if not meta:
+        return None
+    if project_dir and meta.get("project"):
+        skill_dir = os.path.join(os.path.abspath(project_dir), *meta["project"])
+        scope = "project"
+    else:
+        skill_dir = os.path.join(os.path.expanduser("~"), *meta["user"])
+        scope = "user"
+    cmd = "powershell -ExecutionPolicy Bypass -File .\\install.ps1 -Target %s" % host
+    if scope == "project":
+        cmd += ' -ProjectDir "%s"' % os.path.abspath(project_dir)
+    return {
+        "host": host, "label": meta["label"], "scope": scope,
+        "skill_dir": skill_dir, "skill_md": os.path.join(skill_dir, "SKILL.md"),
+        "font_dir": os.path.join(skill_dir, "engine", "字体"),
+        "running_copy": ROOT, "install_cmd": cmd,
+    }
+
+
 # ---------------------------------------------------------------- 检查
 
 def _font_dir():
@@ -168,7 +204,7 @@ def check_corpus():
             "note": "" if ok else "缺少语料基线；style_check 会退化为粗略体检"}
 
 
-def run_all():
+def run_all(host=None, project_dir=None):
     py = check_python()
     deps = check_deps()
     fonts = check_fonts()
@@ -186,6 +222,7 @@ def run_all():
         hard.append("办公引擎")
     return {"python": py, "deps": deps, "fonts": fonts, "office": office,
             "config": cfg, "corpus": corpus,
+            "host": host_info(host, project_dir),
             "ready": not hard, "blocking": hard}
 
 
@@ -199,6 +236,19 @@ def _mark(ok, required=True):
 
 def render(res):
     L = []
+    h = res.get("host")
+    if h:
+        L.append("== 宿主：%s（%s级） ==" % (h["label"], "用户" if h["scope"] == "user" else "项目"))
+        L.append("  技能目录：%s" % h["skill_dir"])
+        L.append("  字体目录：%s" % h["font_dir"])
+        L.append("  引导文件：%s%s" % (h["skill_md"],
+                                      "" if os.path.exists(h["skill_md"]) else "（还没安装）"))
+        if os.path.abspath(h["running_copy"]) != os.path.abspath(h["skill_dir"]):
+            L.append("  当前运行副本：%s" % h["running_copy"])
+        L.append("  安装命令：%s" % h["install_cmd"])
+        L.append("  调用规则：在技能目录下执行 python scripts\\...（详见 references/host-adapters.md）")
+        L.append("")
+
     py = res["python"]
     L.append("== 运行环境 ==")
     L.append("  %s Python %s  (%s)" % (_mark(py["ok"]), py["version"], py["platform"]))
@@ -281,9 +331,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="环境自检（只诊断，不安装）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--fix-plan", action="store_true", help="只打印给用户的安装清单")
+    ap.add_argument("--host", choices=sorted(HOSTS), default=None,
+                    help="按指定 agent 宿主输出技能/字体目录与安装命令")
+    ap.add_argument("--project-dir", default=None,
+                    help="配合 --host dsh|agents：输出项目级技能目录")
     args = ap.parse_args(argv)
 
-    res = run_all()
+    res = run_all(host=args.host, project_dir=args.project_dir)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=1))
     elif args.fix_plan:

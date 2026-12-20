@@ -72,6 +72,11 @@
 
 **联网搜索只影响写作参考与规范核对，不影响数据。** 数据永远只用用户给的实测值。
 
+**用户只要重导时别重跑整条流水线**：用户说「我在 Word 里改好了 / 换成这个模板，重新出 PDF」
+时，跑 `python scripts/reexport.py <现有 docx> [--template 模板.docx|--style style.json] [--markdown 正文.md]`，
+不要跑 `pipeline.py` / `build.py`（会覆盖手改内容）。只把 `pdf`、`pages`、`warnings`
+和 `gate` 结果告诉用户；备份在 `_work/备份/` 不用展开说。
+
 ---
 
 ## 2. 收料：先分类，再出声

@@ -22,38 +22,60 @@
 | CSV/Excel/照片 → 表与图 | `scripts/datasheet.py` | `[TABLE_x]` / `[CHART_x]` 块 |
 | 拟合/灵敏度/线性度/不确定度 | `scripts/analyze.py` | `分析.md` |
 | 插图裁白边 + 整数倍放大 | `scripts/image_prep.py` | 300 dpi PNG |
-| md → docx → PDF | `scripts/build.py` | 印刷稿 + 可选手写体 |
-| 套老师模板 | `scripts/template_contract.py` / `apply_style.py` | 样式契约 → docx |
+| md → docx → PDF | `scripts/build.py` | 印刷稿（公式为原生 OMML）+ 可选手写体 |
+| 已有 docx 重导 | `scripts/reexport.py` | 重套模板 + 更新目录域 + 重导 PDF |
+| 套老师模板 | `scripts/template_contract.py` / `apply_style.py` | 样式契约 → docx（同步 OMML 字号） |
 | 交付自检（P0 闸门） | `scripts/audit.py` | `audit.json`（P13 图文对账 / P14 交付目录 / P15 拟合数据标注） |
 | 写作体检（对 500 份语料） | `scripts/style_check.py` | 句长/段长/图表密度/AI 味 |
 | 联网核规范 | `scripts/web_search.py` | 规范出处（缺依赖只报命令） |
 | 出包前静态自检 | `scripts/validate_skill.py` | 7 项检查 |
-| 最小测试集 | `tests/selftest.py` | 5 个用例 |
+| 最小测试集 | `tests/selftest.py` | 11 个用例 |
 
 ---
 
-## 安装
+## 安装（Windows，多 agent 宿主通用）
 
 ```powershell
 git clone <repo> lab-report-skill
 cd lab-report-skill
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+# 装到你要用的宿主（可重复执行，不覆盖字体/语料）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target workbuddy   # 默认
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target codex
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target agents
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target all         # 四个用户级目录一次装齐
+
+# dsh / agents 也可以装到项目里，随项目目录走
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh -ProjectDir D:\my-project
+
+# 其它宿主/自定义位置
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -TargetDir D:\tools\lab-report
 ```
 
-脚本会把代码复制到 `%USERPROFILE%\.workbuddy\skills\lab-report`，然后跑 `doctor.py`。
-**它不装任何东西**：缺依赖会把命令打出来，由你决定装不装。
+| 宿主 | 技能目录 |
+|---|---|
+| WorkBuddy | `%USERPROFILE%\.workbuddy\skills\lab-report` |
+| Codex | `%USERPROFILE%\.codex\skills\lab-report` |
+| dsh | `%USERPROFILE%\.dsh\skills\lab-report` 或 `<项目>\.dsh\skills\lab-report` |
+| 通用 agents | `%USERPROFILE%\.agents\skills\lab-report` 或 `<项目>\.agents\skills\lab-report` |
+
+脚本只复制代码并跑 `doctor.py`，**不装任何东西**：缺依赖会把命令打出来，由你决定装不装。
+在宿主里所有 `python scripts\...` 都相对技能目录执行；宿主不切 cwd 时先
+`Set-Location "<技能目录>"`。详细差异与排障见 `references/host-adapters.md`。
 
 ### 字体（必须你自己准备）
 
 手写体 PDF 需要两个字体，仓库里不带（体积 + 授权）：
 
 ```text
-%USERPROFILE%\.workbuddy\skills\lab-report\engine\字体\
+<技能目录>\engine\字体\
   李国夫手写体.ttf      中文手写主字体
   手写_拉丁.ttf         拉丁字母（F / V / mV；用中文字体会被画成「千」「√」）
 ```
 
-不想放这里就设环境变量：`setx ZG_FONT_DIR "D:\fonts"`。
+`<技能目录>` 是上表里对应宿主的目录（如 `%USERPROFILE%\.workbuddy\skills\lab-report`）。
+装了多个宿主时，可以只放一份字体，然后设环境变量共用：`setx ZG_FONT_DIR "D:\fonts"`。
 **缺字体只影响 `--handwrite`**，印刷稿 PDF 和 DOCX 照常出。
 
 ### 依赖
@@ -86,6 +108,15 @@ python scripts/pipeline.py --materials 材料目录 --out 作业包 --body 正�
 第 3 步输出里 `verdict` / `gate` / `audit_fail` / `scripts_used`：
 `gate == "BLOCKED"` 或 `verdict == "FAIL"` 时**不要交**。
 
+在 Word 里手改过正文/封面/表格、或换了老师模板，不想重跑流水线时：
+
+```bash
+python scripts/reexport.py 作业包/交付/报告.docx --template 老师的模板.docx --markdown 正文.md
+```
+
+它只对现有 docx 重套样式 → 更新目录域 → 重导 PDF（原稿备份进 `作业包/_work/备份`），
+不会覆盖你手工改的内容，也不会重画图。
+
 ---
 
 ## 目录约定
@@ -112,7 +143,15 @@ python scripts/pipeline.py --materials 材料目录 --out 作业包 --body 正�
 装错解释器会把环境搞乱，也会掩盖打包问题。
 
 **PDF 导出失败：Permission denied**
-PDF 正被阅读器打开。`build.py` 会自动另存成带时间戳的文件并在 `warnings` 里说明。
+PDF 正被阅读器打开。`build.py` 和 `reexport.py` 会自动另存成带时间戳的文件并在 `warnings` 里说明。
+
+**Word 里公式能不能改 / 为什么不是图片**
+`[FORMULA]` 默认生成原生 Word 公式（OMML），双击即可编辑，套模板时字号会同步成正文磅值；
+只有超出 OMML 子集的极复杂写法才会自动回退成公式图片（`engine/core/omml.py` 会抛错交由上层回退）。
+
+**装到 Codex / dsh 后怎么确认能用**
+跑 `python scripts/doctor.py --host codex` 或 `--host dsh`，会打印该宿主的技能目录、
+字体目录和安装命令；在宿主机里先 `Set-Location "<技能目录>"` 再跑脚本即可。
 
 **目录页码是空的 / 目录没更新**
 需要 Word 才能更新域。确认 `doctor.py` 里 Word 是 `[ok]`；导 PDF 时脚本会更新两遍。
@@ -134,8 +173,9 @@ PDF 正被阅读器打开。`build.py` 会自动另存成带时间戳的文件�
 ## 开发者
 
 ```bash
-python tests/selftest.py            # 5 个用例（改完代码先跑这个）
+python tests/selftest.py            # 11 个用例（改完代码先跑这个）
 python scripts/validate_skill.py    # frontmatter / 关键文件 / 语法 / 硬编码路径 / 依赖
+python tests/verify_all.py          # 交付前全环节验收（23 步）
 ```
 
 `validate_skill.py` FAIL 的项必须修——它查的正是别人拿到这个包会踩的坑。
@@ -144,4 +184,5 @@ python scripts/validate_skill.py    # frontmatter / 关键文件 / 语法 / 硬�
 - 语料基线不随仓库分发；要重建：`python scripts/collect_corpus.py --resume` + `learn_corpus.py`。
 
 方法论文档在 `references/`：`workflow.md`（五阶段）、`agent-panel.md`（对话契约）、
-`dsl.md`（正文标签）、`pitfalls.md`（45 条踩坑）、`style-baseline.md`（语料基线）。
+`host-adapters.md`（跨宿主部署）、`dsl.md`（正文标签）、`pitfalls.md`（53 条踩坑）、
+`style-baseline.md`（语料基线）。

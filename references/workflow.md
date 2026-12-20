@@ -160,6 +160,17 @@ python scripts/build.py 正文.md --cover cover.json --handwrite
 
 出三样：`docx`（可改）、`打印稿 pdf`（宋体正文 + Word 目录域 + 分节页码）、
 可选 `手写体 pdf`（reportlab 逐字抖动，用于需要手写提交的课）。
+`[FORMULA]` / `$$...$$` 默认写成**原生 Word 公式（OMML）**：Word 里双击能改、能搜索，
+字号随正文；只有 `engine/core/omml.py` 不认识的复杂结构才自动回退成公式图片。
+
+在 Word 里手改过正文/封面/表格，或换了老师模板、不想重跑整条流水线时：
+
+```bash
+python scripts/reexport.py 作业包/交付/报告.docx --template 老师的模板.docx --markdown 正文.md
+```
+
+它只重套样式 → 更新目录域（两遍）→ 重导 PDF，原稿备份进 `作业包/_work/备份/`；
+不覆盖手改内容、不重画图。`--no-pdf` 只套样式，`--pdf` 可另存新文件名。
 
 换学校/换老师模板时，先把模板的格式抽出来，别猜：
 
@@ -269,11 +280,22 @@ python scripts/pipeline.py --materials 材料目录 --out 作业包 --body 正�
 | 拟合、灵敏度、线性度 | 脚本 `analyze.py` | `分析.md` / `分析.json` |
 | 写正文 | **agent**（人也可以） | `正文.md` |
 | 插图预处理 | 脚本 `image_prep.py` | `_work/img/*.png` |
-| 排版、套模板、目录页码 | 脚本 `build.py` | docx / PDF |
+| 排版、套模板、目录页码 | 脚本 `build.py` | docx / PDF（公式为原生 OMML） |
+| 已有 docx 重套模板/重导 | 脚本 `reexport.py` | 重导 PDF；备份在 `_work/备份/` |
+| 跨宿主安装/查目录 | 脚本 `install.ps1` / `doctor.py --host` | 技能副本 / 宿主目录说明 |
 | 写作体检 | 脚本 `style_check.py` | `写作体检.json` |
 | 自检、逐页复核、打包 | 脚本 `audit.py` / `pipeline.py` | `audit.json` / zip |
 
 agent 只做「机器替不了」的两件事：**把指导书的题目写成答案**、**把照片里的数字录成表**。
+
+---
+
+## 跨宿主（WorkBuddy / Codex / dsh / 通用 agents）
+
+流程本身不绑定 WorkBuddy：把 skill 复制到宿主扫描的目录后，`SKILL.md` 就是唯一入口。
+装法、四个宿主目录、项目级目录、调用目录约定与能力兜底见 `references/host-adapters.md`。
+在宿主里统一遵守：**所有 `python scripts\...` 都相对本 skill 根目录执行**；
+不确定宿主是否装好时先 `python scripts\doctor.py --host <workbuddy|codex|dsh|agents>`。
 
 ---
 

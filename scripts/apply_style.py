@@ -23,6 +23,7 @@ import sys
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
@@ -96,6 +97,33 @@ def set_run(run, cn, en, size_pt, bold=None):
         run.font.size = Pt(float(size_pt))
     if bold is not None:
         run.font.bold = bool(bold)
+
+
+def _sync_omml_size(doc, size_pt):
+    """把原生 Word 公式（OMML）的字号同步成正文磅值。
+
+    OMML 里的每个数学 run 是 `m:r`，不是普通 `w:r`，上面的正文循环碰不到；
+    不额外同步的话，套了模板后公式还是 12 磅、正文却是模板要求的大小。
+    """
+    half = str(max(2, int(round(float(size_pt) * 2))))
+    n = 0
+    for r in doc.element.body.iter(qn("m:r")):
+        rPr = r.find(qn("w:rPr"))
+        if rPr is None:
+            rPr = OxmlElement("w:rPr")
+            mrPr = r.find(qn("m:rPr"))
+            if mrPr is not None:
+                mrPr.addnext(rPr)
+            else:
+                r.insert(0, rPr)
+        for tag in ("w:sz", "w:szCs"):
+            el = rPr.find(qn(tag))
+            if el is None:
+                el = OxmlElement(tag)
+                rPr.append(el)
+            el.set(qn("w:val"), half)
+        n += 1
+    return n
 
 
 def apply_contract(docx_path, contract, dry_run=False, backup_dir=None):
@@ -187,6 +215,8 @@ def apply_contract(docx_path, contract, dry_run=False, backup_dir=None):
                                         body_spec.get("size_pt"), None)
                         p.paragraph_format.first_line_indent = Pt(0)
             stats["tables"] += 1
+        if body_spec.get("size_pt"):
+            stats["omml_runs"] = _sync_omml_size(doc, body_spec["size_pt"])
 
     if not dry_run:
         # 备份默认放 docx 旁边；pipeline/build 会把 backup_dir 指到 _work/，

@@ -265,3 +265,27 @@ JSON 解析拿不到 `experiments`，于是每条都报「0 个实验，骨架.m
 `skipped` 如实列出）；`--only build,style,pack` 只重跑指定阶段，`--force` 全部重跑。
 注意：**手改了 `_work/` 或 `交付/` 里的产物不会被感知**——改源文件（正文/数据/模板）
 才会触发重算，急用时加 `--force`。
+
+**51. 公式在 Word 里点不动、套了模板字号还不跟正文**
+→ `[FORMULA]` 以前用 matplotlib 渲成 PNG 嵌进去，看起来对，但 Word 里不能编辑、
+放大发糊；就算换成 OMML，正文循环只改 `w:r`，公式里的数学 run 是 `m:r`，
+套老师模板后会出现「正文 10.5pt、公式还是 12pt」。
+处理：`engine/core/omml.py` 生成原生 `m:oMathPara`；`apply_style._sync_omml_size()`
+把 `m:r` 的 `w:sz/w:szCs` 同步成模板正文磅值；不认识的 LaTeX 命令抛 `OmmlError`
+回退图片，**不许静默丢符号或把公式默默降级成纯文本**。
+
+**52. 在 Word 里手改完报告，一跑 pipeline 修改全没了**
+→ `pipeline.py` / `build.py` 会从 `正文.md` 重新生成 docx，手工改的封面、表格、
+批注当然被覆盖；只跑 `build.py` 也救不回来。
+处理：改完 docx 用 `scripts/reexport.py 报告.docx [--template ...|--style ...]`，
+只重套样式、更新目录域、重导 PDF，不碰正文；备份写到 `作业包/_work/备份/`。
+要保留大改内容时改 `正文.md` 再重建，别在交付 docx 上反复手工修。
+
+**53. 只装进 WorkBuddy，换 Codex / dsh 就找不到 skill 或脚本跑不起来**
+→ 各宿主扫描的 skill 根不同：`.workbuddy\skills`、`.codex\skills`、
+`.dsh\skills`（项目级 `.dsh/skills` / `.agents/skills`）、通用 `.agents\skills`；
+而且宿主不一定会把 cwd 切到技能目录，`python scripts/...` 相对路径就会找不到文件。
+处理：用 `install.ps1 -Target <host>` 装到对应目录（`-ProjectDir` 装进项目）；在宿主里
+先 `Set-Location "<技能目录>"` 或用绝对路径；用 `doctor.py --host <host>` 核对目录。
+字体不入库：每个副本放 `<技能目录>\engine\字体`，或设一次 `ZG_FONT_DIR` 共用。
+`.ps1` 含中文必须 UTF-8 BOM + CRLF，否则 PowerShell 5.1 报莫名的语法错（见第 45 条）。

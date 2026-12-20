@@ -32,6 +32,24 @@ agent_created: true
    等材料分类后一并问（≤3 条）。
 4. 关键词之外的普通请求（「帮我写个实验报告，指导书在下面」）可直接跳过提问进流水线。
 
+## 跨 agent 宿主（Windows）
+
+本 skill 不依赖 WorkBuddy 前端或私有接口，WorkBuddy / Codex / dsh / 任何扫描
+`.agents/skills` 的 agent 都能用。装到对应目录即可（只复制文件，不装依赖）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target workbuddy   # %USERPROFILE%\.workbuddy\skills\lab-report
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target codex       # %USERPROFILE%\.codex\skills\lab-report
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh         # %USERPROFILE%\.dsh\skills\lab-report（项目级加 -ProjectDir）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target agents      # %USERPROFILE%\.agents\skills\lab-report
+```
+
+- **调用目录约定**：本文所有 `python scripts\...` 命令都相对**本 SKILL.md 所在目录**执行；
+  宿主不自动切 cwd 时，先 `Set-Location "<技能目录>"` 或用脚本绝对路径。
+- **字体**：每个宿主副本放 `<技能目录>\engine\字体`，或设一次 `ZG_FONT_DIR` 共用。
+- 查宿主目录/缺什么：`python scripts/doctor.py --host dsh`（可选 `--project-dir`）。
+- 宿主差异与排障见 `references/host-adapters.md`。
+
 ## 何时使用
 
 - 写/改课程实验报告，尤其物理、电子、自控、传感器、电路类
@@ -110,6 +128,7 @@ python scripts/style_check.py 正文.md
 python scripts/image_prep.py 图片目录 --out _work/img --dpi 300 --width-cm 14.5
 
 # 8) 排版：正文 md → docx → 打印稿 PDF（--handwrite 另外出手写体）
+#    [FORMULA] 默认写原生 Word 公式 OMML（可编辑、字号随正文）；超出子集的复杂结构自动回退图片
 python scripts/build.py 正文.md --cover cover.json --handwrite
 python scripts/build.py 正文.md --cover cover.json --template 老师的模板.docx
 
@@ -120,6 +139,11 @@ python scripts/audit.py 交付/报告.pdf --render      # 逐页出图复核
 # 10) 样式外置：解析老师模板 / 把格式套到已有 docx 上
 python scripts/template_contract.py 老师的模板.docx --write style.json
 python scripts/apply_style.py 报告.docx --style style.json
+
+# 10.5) 已有 docx 一键重导：重套模板 → 更新目录域 → 重导 PDF →（可选）重跑自检
+#       在 Word 里手改过正文/封面/表格、不想重跑整条 pipeline 时用；备份进 _work/备份
+python scripts/reexport.py 作业包/交付/报告.docx --template 老师的模板.docx
+python scripts/reexport.py 作业包/交付/报告.docx --style style.json --markdown 正文.md --render
 
 # 11) 老格式与模型文件：.doc 转文本、.slx 抽传递函数
 python scripts/office.py 指导书.doc --out 作业包
@@ -196,7 +220,7 @@ python scripts/validate_skill.py
 ```text
 lab-report/
 ├── SKILL.md
-├── engine/core/          排版引擎（word_generator / chart_generator / report_builder …）
+├── engine/core/          排版引擎（word_generator / omml / chart_generator / report_builder …）
 ├── scripts/
 │   ├── engine.py         引擎与字体定位（其他脚本共用）
 │   ├── doctor.py         环境自检：依赖/字体/Word/config，只诊断不安装
@@ -207,8 +231,9 @@ lab-report/
 │   ├── slx.py            .slx → 传递函数/增益/阶跃参数清单
 │   ├── datasheet.py      CSV/Excel/手写照片 → 校验过的 [TABLE]/[CHART] 块
 │   ├── image_prep.py     插图裁白边 + 按 dpi 整数倍放大 + 统一 PNG
-│   ├── build.py          md → docx → PDF（可套模板格式）
-│   ├── apply_style.py    把模板契约套到 docx 上（A4/行距有守卫）
+│   ├── build.py          md → docx → PDF（可套模板格式；公式走原生 OMML）
+│   ├── reexport.py       已有 docx 重套模板 + 更新目录域 + 重导 PDF
+│   ├── apply_style.py    把模板契约套到 docx 上（A4/行距守卫 + 同步 OMML 字号）
 │   ├── template_contract.py 解析老师模板成样式契约
 │   ├── audit.py          交付自检（P0 闸门 + 图文对账 + --render 逐页出图）
 │   ├── analyze.py        拟合与指标计算
@@ -221,6 +246,7 @@ lab-report/
 ├── tests/selftest.py     最小测试集（office/outline/datasheet/audit/style）
 ├── references/
 │   ├── agent-panel.md    对话面板契约（问什么、说什么、状态机）
+│   ├── host-adapters.md  跨宿主部署：目录、安装参数、调用规则、差异兜底
 │   ├── workflow.md       五阶段详解与判据
 │   ├── structure.md      报告骨架 + 评分维度自查
 │   ├── format-spec.md    字号行距页码 + 换学校怎么改
@@ -240,9 +266,9 @@ lab-report/
 改完脚本不要直接交付，先跑两条：
 
 ```bash
-python tests/selftest.py          # 8 个用例：.doc/骨架/数据块/闸门/图表计数/拟合标注/OCR确认/断点
+python tests/selftest.py          # 11 个用例：.doc/骨架/数据/闸门/拟合/OCR/断点/OMML/重导/跨宿主
 python scripts/validate_skill.py  # frontmatter、关键文件、语法、硬编码路径、依赖清单
-python tests/verify_all.py        # 交付前全环节验收（20 步，含真材料出稿）
+python tests/verify_all.py        # 交付前全环节验收（23 步，含真材料出稿）
 ```
 
 `validate_skill.py` 报 FAIL 的项必须修——它查的正是「别人拿到这个包会踩的坑」

@@ -249,6 +249,165 @@ def test_pipeline_resume(tmp):
     return "PASS", "二跑跳过 outline，--force 全量重跑"
 
 
+def test_omml_formula(tmp):
+    """公式默认生成原生 OMML（可编辑），不再是一堆图片；套样式时字号同步。"""
+    import zipfile
+    import engine as E
+    E.bootstrap()
+    from core.omml import build_omml_para, latex_to_omml, OmmlError
+
+    for tex in (r"R_x=\frac{U}{I}",
+                r"U_r=\left|\frac{207.6-200}{200}\right|\times100\%=3.8\%",
+                r"\sum_{i=1}^{n} x_i",
+                r"\begin{cases} a & x>0 \\ b & x\le 0 \end{cases}"):
+        if not build_omml_para(tex):
+            return "FAIL", "OMML 没生成：%s" % tex
+    try:
+        latex_to_omml(r"\begin{tikzpicture} x \end{tikzpicture}")
+        return "FAIL", "不支持的环境没有抛 OmmlError，无法回退"
+    except OmmlError:
+        pass
+    if build_omml_para(r"\unknowncommand{x}") is not None:
+        return "FAIL", "不支持的公式没有返回 None 供上层回退"
+
+    out = os.path.join(tmp, "omml")
+    md = os.path.join(tmp, "omml.md")
+    with open(md, "w", encoding="utf-8") as f:
+        f.write("# 公式测试\n\n"
+                "[FORMULA] R_x=\\frac{U}{I}\n\n"
+                "[FORMULA] U_r=\\left|\\frac{207.6-200}{200}\\right|\\times100\\%=3.8\\%\n\n"
+                "[FORMULA] \\sum_{i=1}^{n} x_i\n\n"
+                "[FORMULA] \\begin{cases} a & x>0 \\\\ b & x\\le 0 \\end{cases}\n")
+    rc, so, se = run("build.py", [md, "--out", out, "--name", "omml测试", "--no-pdf"])
+    docx = os.path.join(out, "omml测试.docx")
+    if rc != 0 or not os.path.exists(docx):
+        return "FAIL", "build rc=%d %s" % (rc, (se or so or "").strip()[:120])
+    with zipfile.ZipFile(docx) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+        media = [n for n in z.namelist() if "formula_" in n or n.startswith("word/media/")]
+    n_omml = xml.count("<m:oMathPara>") + xml.count("<m:oMathPara ")
+    if n_omml < 4:
+        return "FAIL", "docx 里只有 %d 个 OMML 公式（应为 4）" % n_omml
+    if media:
+        return "FAIL", "公式仍落成了图片：%s" % media[:3]
+    for tag in ("<m:f>", "<m:nary>", "<m:eqArr>", "<m:d>"):
+        if tag not in xml:
+            return "FAIL", "OMML 缺结构 %s" % tag
+
+    # 套样式：正文 10.5pt → 公式 run 的 w:sz 同步成 21 half-points
+    sys.path.insert(0, SCRIPTS)
+    import apply_style
+    st = apply_style.apply_contract(
+        docx, {"roles": {"body": {"size_pt": 10.5}}},
+        backup_dir=os.path.join(out, "_work", "备份"))
+    if st.get("omml_runs", 0) < 4:
+        return "FAIL", "没同步到 OMML 公式字号：%s" % st
+    with zipfile.ZipFile(docx) as z:
+        xml2 = z.read("word/document.xml").decode("utf-8", "replace")
+    if 'w:sz w:val="21"' not in xml2:
+        return "FAIL", "OMML 字号没改成 10.5pt（21 half-points）"
+
+    # 最终确认 Word 真的认得这些 OMML：导成 PDF 后公式里的数字应能提取到
+    from core.word_pdf_export import word_available
+    if word_available():
+        pdf = os.path.join(out, "omml测试.pdf")
+        rc3, so3, se3 = run("reexport.py", [docx, "--pdf", pdf])
+        if rc3 != 0 or not os.path.exists(pdf) or os.path.getsize(pdf) < 10240:
+            return "FAIL", "OMML docx 导 PDF 失败：%s" % (se3 or so3 or "").strip()[:160]
+        import fitz
+        with fitz.open(pdf) as d:
+            pdf_txt = "".join(p.get_text() for p in d)
+        if "207.6" not in pdf_txt or "3.8" not in pdf_txt:
+            return "FAIL", "Word 没把 OMML 公式渲染进 PDF（提取文本：%r）" % pdf_txt[:80]
+        return "PASS", "4 条公式为原生 OMML（无图片），套样式字号同步，Word 导 PDF 渲染正常"
+    return "PASS", "4 条公式均为原生 OMML（分式/定界符/求和/cases），无图片；套样式字号同步"
+
+
+def test_reexport_docx(tmp):
+    """已有 docx：重套样式（备份进 _work）→ 更新目录域 → 重导 PDF。"""
+    pkg = os.path.join(tmp, "reexport_pkg")
+    out = os.path.join(pkg, "交付")
+    md = os.path.join(tmp, "reexport.md")
+    with open(md, "w", encoding="utf-8") as f:
+        f.write("# 重导出测试报告\n\n[TOC]\n\n# 实验一 重导出测试\n\n"
+                "## 一、实验目的\n\n"
+                "这一段是用来测试重导出的正文，长度必须超过十五个字，套样式时才会被识别成正文段落。\n")
+    rc, so, se = run("build.py", [md, "--out", out, "--name", "重导出测试", "--no-pdf"])
+    docx = os.path.join(out, "重导出测试.docx")
+    if rc != 0 or not os.path.exists(docx):
+        return "FAIL", "准备 docx 失败 rc=%d %s" % (rc, (se or so or "").strip()[:120])
+
+    contract = os.path.join(tmp, "reexport_style.json")
+    with open(contract, "w", encoding="utf-8") as f:
+        json.dump({"roles": {"body": {"size_pt": 10.5, "cn": "宋体",
+                                      "en": "Times New Roman"}},
+                   "page": {"width_cm": 21.0, "height_cm": 29.7}}, f, ensure_ascii=False)
+    rc1, so1, se1 = run("reexport.py", [docx, "--style", contract, "--no-pdf"])
+    j1 = json.loads(so1[so1.find("{"):]) if "{" in so1 else {}
+    if rc1 != 0 or not (j1.get("style_applied") or {}).get("body"):
+        return "FAIL", "重套样式失败 rc=%d %s" % (rc1, (se1 or so1 or "").strip()[:120])
+    bak = os.path.join(pkg, "_work", "备份", "重导出测试.docx.bak_style")
+    if not os.path.exists(bak):
+        return "FAIL", "备份没进 作业包/_work/备份：%s" % j1.get("backup")
+    if os.path.exists(os.path.join(out, "重导出测试.docx.bak_style")):
+        return "FAIL", "备份污染了交付目录"
+
+    import engine as E
+    E.bootstrap()
+    from core.word_pdf_export import word_available
+    if not word_available():
+        return "PASS", "样式重套 + 备份隔离 OK；本机没有 Word COM，PDF 重导跳过"
+    pdf = os.path.join(out, "重导出测试.pdf")
+    rc2, so2, se2 = run("reexport.py", [docx, "--style", contract, "--pdf", pdf])
+    j2 = json.loads(so2[so2.find("{"):]) if "{" in so2 else {}
+    if rc2 != 0 or not os.path.exists(pdf) or os.path.getsize(pdf) < 10240:
+        return "FAIL", "重导 PDF 失败 rc=%d %s" % (rc2, (se2 or j2.get("errors") or "").__str__()[:160])
+    if not j2.get("pages"):
+        return "FAIL", "重导后没读到页数：%s" % j2
+    return "PASS", "样式重套 + 备份到 _work + 更新目录域 + 重导 PDF（%d 页）" % j2["pages"]
+
+
+def test_host_targets(tmp):
+    """跨宿主：四个宿主的技能目录、项目级目录、安装脚本参数都要对得上。"""
+    import doctor
+    expect = {
+        "workbuddy": (".workbuddy", "skills", "lab-report"),
+        "codex": (".codex", "skills", "lab-report"),
+        "dsh": (".dsh", "skills", "lab-report"),
+        "agents": (".agents", "skills", "lab-report"),
+    }
+    for host, parts in expect.items():
+        hi = doctor.host_info(host)
+        if not hi or not hi["skill_dir"].endswith(os.path.join(*parts)):
+            return "FAIL", "%s 技能目录不对：%s" % (host, hi and hi.get("skill_dir"))
+        if not hi["font_dir"].endswith(os.path.join("engine", "字体")):
+            return "FAIL", "%s 字体目录不对：%s" % (host, hi["font_dir"])
+        if "-Target %s" % host not in hi["install_cmd"]:
+            return "FAIL", "%s 安装命令不对：%s" % (host, hi["install_cmd"])
+    proj = os.path.join(tmp, "proj")
+    hi = doctor.host_info("dsh", proj)
+    if hi["scope"] != "project" or not hi["skill_dir"].endswith(
+            os.path.join("proj", ".dsh", "skills", "lab-report")):
+        return "FAIL", "dsh 项目级目录不对：%s" % hi
+    hi = doctor.host_info("agents", proj)
+    if not hi["skill_dir"].endswith(os.path.join("proj", ".agents", "skills", "lab-report")):
+        return "FAIL", "agents 项目级目录不对：%s" % hi
+
+    ps1 = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    for token in ("workbuddy", "codex", "dsh", "agents", "all",
+                  "-ProjectDir", "-TargetDir", "doctor.py --host"):
+        if token not in ps1:
+            return "FAIL", "install.ps1 缺 %s" % token
+    rc, so, se = run("doctor.py", ["--host", "dsh", "--json"])
+    j = json.loads(so[so.find("{"):]) if "{" in so else {}
+    if (j.get("host") or {}).get("host") != "dsh":
+        return "FAIL", "doctor --host dsh 没输出宿主信息：%s" % (se or so)[:120]
+    if not (j.get("host") or {}).get("skill_dir", "").endswith(
+            os.path.join(".dsh", "skills", "lab-report")):
+        return "FAIL", "doctor --host dsh 目录不对"
+    return "PASS", "workbuddy/codex/dsh/agents 目录、项目级目录、install.ps1 与 doctor --host 对齐"
+
+
 TESTS = [
     ("office_doc", test_office_doc),
     ("outline_modes", test_outline_modes),
@@ -258,6 +417,9 @@ TESTS = [
     ("fit_provenance", test_fit_provenance),
     ("ocr_confirm", test_ocr_confirm),
     ("pipeline_resume", test_pipeline_resume),
+    ("omml_formula", test_omml_formula),
+    ("reexport_docx", test_reexport_docx),
+    ("host_targets", test_host_targets),
 ]
 
 

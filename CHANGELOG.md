@@ -1,5 +1,46 @@
 # CHANGELOG
 
+## 0.5.0
+
+批二：原生 Word 公式（OMML）+ 已有 docx 一键重导 + 跨 agent 宿主部署。
+
+### 原生 OMML 公式（批二 ①）
+
+- 新增 `engine/core/omml.py`：确定性 LaTeX → OMML 转换，覆盖实验报告常用子集——
+  分式/根式、上下标、求和/积分、希腊字母与运算符、`\left...\right`、重音/上划线、
+  `\text/\mathrm/\mathbf`、`cases`/矩阵/`aligned`。不支持的复杂命令抛 `OmmlError`，
+  **不静默丢符号**。
+- `word_generator.add_formula()` 改为「OMML 优先 → 失败回退 matplotlib 图片 → 再回退 Unicode」；
+  公式在 Word 里双击可编辑、可搜索，手写体 PDF 链路保持不变。
+- `apply_style.apply_contract()` 新增 `_sync_omml_size()`：套老师模板时把 `m:r` 公式 run
+  的 `w:sz/w:szCs` 同步成模板正文字号，不会出现「正文 10.5pt、公式还是 12pt」。
+- 实测：Word 导出 PDF 能提取公式里的 `207.6`、`3.8` 等文字，确认不是占位 XML。
+
+### 已有 docx 一键重导（批二 ②）
+
+- 新增 `scripts/reexport.py`：对 Word 里手改过的 docx 重套模板/样式契约 → 更新目录域
+  （两遍）→ 重导 PDF → 可选重跑 audit；不重写正文、不重画图。
+- 原 docx 备份到 `作业包/_work/备份/`（不污染交付目录），目标 PDF 被占用时自动换名；
+  返回 JSON 含 `style_applied` / `backup` / `toc_entries` / `pages` / `gate`。
+
+### 跨 agent 宿主（批二 ③）
+
+- `install.ps1` 重写：`-Target workbuddy|codex|dsh|agents|all`、`-ProjectDir`（dsh/agents
+  装进项目 `.dsh/skills` / `.agents/skills`）、`-TargetDir` 自定义目录；仍是只复制+自检，
+  **不装依赖**；保持 UTF-8 BOM + CRLF（PowerShell 5.1 中文不乱码）。
+- `doctor.py` 新增 `--host` / `--project-dir`：按宿主打印真实技能目录、字体目录、引导文件、
+  当前运行副本与安装命令；JSON 增加 `host` 字段。
+- 新增 `references/host-adapters.md`：四个宿主目录约定、安装命令、调用目录规则、
+  能力差异兜底与排障；`SKILL.md` 增加「跨 agent 宿主」小节。
+
+### 测试与文档
+
+- `tests/selftest.py`：8 → 11 用例（新增 `omml_formula` / `reexport_docx` / `host_targets`）。
+- `tests/verify_all.py`：20 → 23 步（新增 20 OMML + Word 导 PDF 文字核对 / 21 已有 docx 重导 /
+  22 跨宿主临时安装与目录检查）。
+- `validate_skill.py`：关键文件清单加入 `reexport.py`、`omml.py`、`host-adapters.md`。
+- 更新 `README.md`、`references/workflow.md`、`references/pitfalls.md`（51–53）。
+
 ## 0.4.0
 
 批一：数据来源可追溯 + OCR 逐格确认 + 流水线断点续跑。

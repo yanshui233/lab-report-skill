@@ -20,7 +20,7 @@ from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.enum.section import WD_SECTION
 from docx.oxml.ns import qn
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 
 from core.chart_generator import (
     parse_chart_block, render_chart, render_from_table, ChartError,
@@ -28,6 +28,7 @@ from core.chart_generator import (
 from core.formula_renderer import (
     render_formula, replace_inline_math, latex_to_unicode,
 )
+from core.omml import build_omml_para
 
 
 # ============================================================================
@@ -214,12 +215,30 @@ def add_picture_centered(doc, image_path, width_cm=14.5):
 
 
 def add_formula(doc, latex: str, chart_dir: str, img_prefix: str,
-                width_limit_cm=14.5, font_pt=18):
-    """插入一条独立公式：优先渲染成数学公式图片，失败则降级为 Unicode 文本。"""
+                width_limit_cm=14.5, font_pt=12.0, prefer_omml=True):
+    """插入一条独立公式：优先原生 OMML（Word 可编辑），失败回退图片再回退 Unicode。
+
+    OMML 原生公式在 Word 里双击即可改，字号随正文；只有 OMML 转换子集
+    不认识的复杂结构才退回 matplotlib 图片，保证老公式不丢。
+    """
+    if prefer_omml:
+        xml = build_omml_para(latex, font_pt=font_pt)
+        if xml:
+            try:
+                p = doc.add_paragraph()
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.space_before = Pt(4)
+                p.paragraph_format.space_after = Pt(4)
+                p.paragraph_format.line_spacing = 1.5
+                p._p.append(parse_xml(xml))
+                return True
+            except Exception:
+                pass
+
     try:
         # 打印稿用真正的数学字体（STIX）：分式/根号/上下标排版才正确，
         # 手写体只留给简单公式，复杂结构套手写字形会错位。
-        path, w_cm, _h = render_formula(latex, img_prefix, font_pt=font_pt,
+        path, w_cm, _h = render_formula(latex, img_prefix, font_pt=18,
                                         prefer_handwrite=False)
     except Exception:
         path, w_cm = None, 0.0

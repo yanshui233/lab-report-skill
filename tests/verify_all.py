@@ -17,6 +17,7 @@
     自检：tests/selftest + validate_skill
     冷启动：没有材料、没有指导书时只按 --mode 出内置骨架，不许崩
     批一：拟合数据标注 + P15 拦截 / OCR 两遍逐格比对与确认改写 / 流水线断点跳过
+    批二：OMML 原生公式（Word 导 PDF 可读）/ 已有 docx 一键重导 / 跨宿主安装与 doctor
 """
 
 import argparse
@@ -459,6 +460,116 @@ def step_pipeline_resume(tmp, body, handwrite):
     rec("19 流水线·断点跳过", ok, detail)
 
 
+def step_omml_formula(tmp):
+    """公式必须是原生 OMML：docx 里无公式图片；Word 导出的 PDF 能提取公式文字。"""
+    import zipfile
+    out = os.path.join(tmp, "omml_verify")
+    md = os.path.join(tmp, "omml_verify.md")
+    open(md, "w", encoding="utf-8").write(
+        "# 公式验收\n\n"
+        "[FORMULA] R_x=\\frac{U}{I}\n\n"
+        "[FORMULA] U_r=\\left|\\frac{207.6-200}{200}\\right|\\times100\\%=3.8\\%\n\n"
+        "[FORMULA] \\sum_{i=1}^{n} x_i\n\n"
+        "[FORMULA] \\begin{cases} a & x>0 \\\\ b & x\\le 0 \\end{cases}\n")
+    rc, so, se = run("build.py", [md, "--out", out, "--name", "omml_report", "--no-pdf"])
+    docx = os.path.join(out, "omml_report.docx")
+    if rc != 0 or not os.path.exists(docx):
+        rec("20 OMML 原生公式", False, "build rc=%d %s" % (rc, (se or so).strip()[:100]))
+        return
+    with zipfile.ZipFile(docx) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+        media = [n for n in z.namelist() if n.startswith("word/media/")]
+    n = xml.count("<m:oMathPara>") + xml.count("<m:oMathPara ")
+    ok = n >= 4 and not media and all(t in xml for t in ("<m:f>", "<m:nary>", "<m:eqArr>"))
+    detail = "%d 条 OMML，公式图片 %d 张" % (n, len(media))
+    if ok:
+        try:
+            import engine as E
+            E.bootstrap()
+            from core.word_pdf_export import word_available
+        except Exception:
+            word_available = lambda: False
+        if word_available():
+            pdf = os.path.join(out, "omml_report.pdf")
+            rc2, so2, se2 = run("reexport.py", [docx, "--pdf", pdf])
+            if rc2 == 0 and os.path.exists(pdf):
+                import fitz
+                with fitz.open(pdf) as d:
+                    txt = "".join(p.get_text() for p in d)
+                ok = "207.6" in txt and "3.8" in txt
+                detail += "，Word 导 PDF %s" % ("渲染正常" if ok else "读不到公式文字")
+            else:
+                ok = False
+                detail += "，Word 导 PDF 失败"
+        else:
+            detail += "，本机无 Word COM 跳过 PDF 渲染核对"
+    rec("20 OMML 原生公式", ok, detail)
+
+
+def step_reexport(tmp, j):
+    """已有 docx：重套模板 + 更新目录域 + 重导 PDF，备份不污染交付目录。"""
+    docx = (j or {}).get("docx")
+    template = os.path.join(MATERIALS, "实验报告模板.docx")
+    if not docx or not os.path.exists(docx) or not os.path.exists(template):
+        skip("21 已有docx重导", "缺少上一步 docx 或模板")
+        return
+    d = os.path.dirname(docx)
+    pdf = os.path.join(d, "重导出验收.pdf")
+    rc, so, se = run("reexport.py", [docx, "--template", template, "--pdf", pdf])
+    r = json_of(so) or {}
+    out_dirty = [f for f in os.listdir(d) if ".bak" in f.lower()]
+    bak = r.get("backup") or ""
+    work_root = os.path.join(os.path.dirname(d), "_work")
+    ok = (rc == 0 and os.path.exists(pdf) and (r.get("pages") or 0) > 0
+          and r.get("style_applied") and not out_dirty
+          and os.path.abspath(bak).startswith(os.path.abspath(work_root)))
+    rec("21 已有docx重导", ok,
+        "重套样式 body=%s，重导 %s 页，备份%s，交付目录%s"
+        % ((r.get("style_applied") or {}).get("body"), r.get("pages"),
+           "在 _work" if os.path.abspath(bak).startswith(os.path.abspath(work_root)) else "位置不对",
+           "干净" if not out_dirty else "有残留"))
+
+
+def step_host_adapters(tmp):
+    """跨宿主目录 + install.ps1 真装到临时目录（字体/语料/自测产物不得被复制）。"""
+    import doctor
+    bad = []
+    for host in ("workbuddy", "codex", "dsh", "agents"):
+        hi = doctor.host_info(host)
+        if not hi or not hi["skill_dir"] or not hi["font_dir"]:
+            bad.append(host)
+    hi = doctor.host_info("dsh", os.path.join(tmp, "proj"))
+    if hi["scope"] != "project":
+        bad.append("dsh-project")
+    if bad:
+        rec("22 跨宿主安装", False, "宿主信息不对：%s" % "、".join(bad))
+        return
+    script = os.path.join(ROOT, "install.ps1")
+    raw = open(script, "rb").read()
+    if not raw.startswith(b"\xef\xbb\xbf") or b"\r\n" not in raw:
+        rec("22 跨宿主安装", False, "install.ps1 不是 UTF-8 BOM + CRLF（PS 5.1 会乱码）")
+        return
+    dest = os.path.join(tmp, "installed")
+    p = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", script, "-TargetDir", dest],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=180)
+    need = ("SKILL.md", r"engine\core\omml.py", r"scripts\reexport.py",
+            r"references\host-adapters.md", r"scripts\doctor.py")
+    miss = [x for x in need if not os.path.exists(os.path.join(dest, x))]
+    leaked = [x for x in ("字体", "corpus", "_t2") if os.path.exists(os.path.join(dest, x))]
+    fdir = os.path.join(dest, "engine", "字体")
+    # 安装脚本会主动建一个空的 engine\字体 目录提示用户放字体；不能把字体文件复制过去
+    if os.path.isdir(fdir) and any(f.lower().endswith((".ttf", ".otf"))
+                                  for f in os.listdir(fdir)):
+        leaked.append(r"engine\字体 字体文件")
+    ok = not miss and not leaked
+    rec("22 跨宿主安装", ok,
+        "临时安装 %s；缺 %s；不该复制却带入 %s"
+        % ("成功" if not miss else "不完整", "、".join(miss) or "无", "、".join(leaked) or "无"))
+
+
 def preflight():
     """先报用的是哪个解释器、缺哪些硬依赖。
 
@@ -510,6 +621,7 @@ def main(argv=None):
         step_image_prep(tmp)
         step_slx(tmp)
 
+        j = None
         if os.path.isdir(MATERIALS):
             step_pipeline_prep(tmp)
             j = step_pipeline_build(tmp, body, handwrite=handwrite)
@@ -530,6 +642,9 @@ def main(argv=None):
             step_pipeline_resume(tmp, body, handwrite)
         else:
             skip("19 流水线·断点跳过", "无 _t2/材料")
+        step_omml_formula(tmp)
+        step_reexport(tmp, j)
+        step_host_adapters(tmp)
     finally:
         if args.keep:
             print("\n保留临时目录：%s" % tmp)

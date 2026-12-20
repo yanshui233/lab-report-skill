@@ -683,6 +683,19 @@ def _has_page_break(p_el):
     return False
 
 
+def _has_section_break(p_el):
+    """段落内嵌的「分节符(下一页)」（w:pPr/w:sectPr）。
+
+    封面、目录、正文各自成节时，Word 会把分节符挂在节末段落里，
+    docx 里看不到 w:br type="page"；手写稿转换若不认这个符号，
+    封面下面就会直接接上第 1 章标题。
+    """
+    pPr = p_el.find(_qn('w:pPr'))
+    if pPr is None:
+        return False
+    return pPr.find(_qn('w:sectPr')) is not None
+
+
 def _has_page_break_before(p_el):
     """Word 的「段前分页」属性（w:pageBreakBefore）。
 
@@ -810,9 +823,10 @@ def _render_attempt(src_path, out_path, title, compact=1.0):
         if child.tag == _qn('w:p'):
             align, before, after, ind_left = _para_props(child)
 
-            # 显式分页符 / 段前分页：只有本页已经写过东西才翻页，
+            # 显式分页符 / 段前分页 / 分节符(下一页)：只有本页已经写过东西才翻页，
             # 否则会在页首白插一张纸
-            if _has_page_break(child) or _has_page_break_before(child):
+            if _has_page_break(child) or _has_page_break_before(child) \
+                    or _has_section_break(child):
                 if lay.y < lay.margin_top - 6:
                     lay.new_page()
 
@@ -822,7 +836,9 @@ def _render_attempt(src_path, out_path, title, compact=1.0):
             # 印上去是硬伤；真正的目录交给印刷版 PDF。
             _flat = text.replace('\u3000', ' ').strip()
             if re.fullmatch(r'目\s*录', _flat) or '将在导出 PDF 时自动更新' in text \
-                    or '目录将在' in text:
+                    or '目录将在' in text or 'HYPERLINK' in text or 'TOC \\o' in text \
+                    or any('HYPERLINK' in (i.text or '') or 'TOC' in (i.text or '')
+                           for i in child.iter(_qn('w:instrText'))):
                 continue
 
             # 图片（图表/公式）优先处理
@@ -845,8 +861,9 @@ def _render_attempt(src_path, out_path, title, compact=1.0):
             is_l2 = bool(re.match(r'^（[一二三四五六七八九十]+）|\d+\.\d+(\.\d+)?\s', text)) and len(text) <= 50
             is_caption = bool(re.match(r'^(图|表)\s*\d', text)) and len(text) <= 60
 
-            # 实验标题独占页首：上一节写到一半也必须翻页，标题不许贴着别人的尾巴
-            if is_l1 and re.match(r'^实验\s*[一二三四五六七八九十\d]', text):
+            # 章标题（实验X / 第X章）独占页首：上一节写到一半也必须翻页，
+            # 标题不许贴着别人的尾巴
+            if is_l1 and re.match(r'^(实验\s*[一二三四五六七八九十\d]|第[一二三四五六七八九十\d]+[章节])', text):
                 if lay.y < lay.margin_top - 6:
                     lay.new_page()
 
