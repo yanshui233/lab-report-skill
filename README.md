@@ -11,6 +11,7 @@
 
 | 环节 | 脚本 | 产出 |
 |---|---|---|
+| 一键安装向导（Release exe） | `installer/lab_report_setup.py` | 选宿主 → 装文件 → 查环境 → 缺依赖一键装 |
 | 环境自检（只诊断不安装） | `scripts/doctor.py` | 缺什么 + 让用户执行的命令 |
 | 混装材料分类 | `scripts/intake.py` | `intake.json` + 要问的问题（≤3 条） |
 | 一条命令跑全流程 | `scripts/pipeline.py` | 骨架、数据块、分析、成品、zip |
@@ -31,10 +32,26 @@
 
 ---
 
-## 安装（Windows，多 agent 宿主通用）
+## 安装（Windows）
+
+### 方式 A：一键安装向导（推荐，不用碰命令行）
+
+1. 打开 [Releases](../../releases/latest)，下载 **`lab-report-setup.exe`**（约 12 MB，内置全部技能文件，安装过程不联网）
+2. 双击运行（SmartScreen 提示时点「更多信息 → 仍要运行」）
+3. 勾选要装的宿主（WorkBuddy / Codex / dsh / 通用 agents），需要的话再填一个自定义目录 → 下一步
+4. 向导自动检查 Python ≥ 3.10、依赖、Word/WPS、字体、OCR key；缺必需依赖可点「一键安装缺失依赖（pip）」，或照它给的命令自己装
+5. 完成后点「打开字体文件夹」放入手写字体（可选）→ 重启 agent → 在对话里发 **「作业」**
+
+> 覆盖升级只更新代码文件，不会动 `engine\字体`、`engine\config.json` 和你自己的作业包。
+> 命令行/自动化也可以用同一个 exe：`lab-report-setup.exe --silent --targets workbuddy,agents`、
+> `--dir D:\tools\lab-report`、`--check --json`。
+
+### 方式 B：命令行 / zip 包
+
+[Releases](../../releases/latest) 里另有 `lab-report-skill-v0.6.0.zip`（解压即用），或直接 clone 仓库：
 
 ```powershell
-git clone <repo> lab-report-skill
+git clone https://github.com/yanshui233/lab-report-skill.git
 cd lab-report-skill
 
 # 装到你要用的宿主（可重复执行，不覆盖字体/语料）
@@ -140,6 +157,10 @@ python scripts/reexport.py 作业包/交付/报告.docx --template 老师的模�
 缺依赖。跑 `python scripts/doctor.py`，照它给的命令装。**不要让智能体自己 pip install**——
 装错解释器会把环境搞乱，也会掩盖打包问题。
 
+**双击 `lab-report-setup.exe` 被 SmartScreen / 杀软拦了**
+exe 是 PyInstaller 打包的 Python 程序（tkinter 界面），未买代码签名证书，偶发误报。
+点「更多信息 → 仍要运行」，或用方式 B 的 zip / 源码安装。SHA256 见 Release 的 `SHA256SUMS.txt`。
+
 **PDF 导出失败：Permission denied**
 PDF 正被阅读器打开。`build.py` 和 `reexport.py` 会自动另存成带时间戳的文件并在 `warnings` 里说明。
 
@@ -174,7 +195,11 @@ PDF 正被阅读器打开。`build.py` 和 `reexport.py` 会自动另存成带�
 python tests/selftest.py            # 11 个用例（改完代码先跑这个）
 python scripts/validate_skill.py    # frontmatter / 关键文件 / 语法 / 硬编码路径 / 依赖
 python tests/verify_all.py          # 交付前全环节验收（23 步）
+python installer/build_wizard.py    # 打 Releases 资产：dist/lab-report-setup.exe + skill zip + SHA256SUMS.txt
 ```
+
+打安装向导需要 `PyInstaller` 和 `Pillow`（只用于生成图标），只在构建机装，不是运行时依赖。
+`installer/lab_report_setup.py` 本身只用标准库 + tkinter，支持 `--check --json` / `--silent` / `--selftest`。
 
 `validate_skill.py` FAIL 的项必须修——它查的正是别人拿到这个包会踩的坑。
 

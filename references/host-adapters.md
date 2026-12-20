@@ -20,7 +20,10 @@
 
 ## 2. 安装
 
-在仓库根目录执行（脚本只复制文件 + 跑 `doctor.py`，不装任何依赖）：
+**图形向导（推荐给普通用户）**：GitHub Releases 下载 `lab-report-setup.exe` 双击，
+勾选宿主 → 自动复制 + 查环境；等价于 `install.ps1`。升级保留 `engine\字体` 与 `config.json`。
+
+命令行 / 仓库方式：在仓库根目录执行（脚本只复制文件 + 跑 `doctor.py`，不装任何依赖）：
 
 ```powershell
 # 单个宿主

@@ -34,6 +34,9 @@ agent_created: true
 
 ## 跨 agent 宿主（Windows）
 
+普通用户直接从 GitHub Releases 下载 `lab-report-setup.exe` 双击即可（内置全部 skill 文件、
+离线、图形向导，选宿主 → 装文件 → 查环境）。命令行走 `install.ps1`：
+
 本 skill 不依赖 WorkBuddy 前端或私有接口，WorkBuddy / Codex / dsh / 任何扫描
 `.agents/skills` 的 agent 都能用。装到对应目录即可（只复制文件，不装依赖）：
 

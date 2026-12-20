@@ -19,6 +19,10 @@ config.json
 _work/
 *.zip
 
+# 安装向导构建产物（installer/build_wizard.py 生成，走 GitHub Releases）
+build/
+dist/
+
 # Python
 __pycache__/
 *.pyc

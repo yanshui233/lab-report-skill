@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 0.6.0
+
+一键安装向导（Release 资产）+ 安装体验简化。
+
+### 一键安装向导
+
+- 新增 `installer/lab_report_setup.py`：tkinter 图形向导，PyInstaller 打成单文件
+  `lab-report-setup.exe`（约 11 MB，内置全部 skill 文件，安装全程离线）。
+- 三步向导：① 选宿主（WorkBuddy / Codex / dsh / 通用 agents，可加自定义目录）→
+  ② 环境检查（Python ≥ 3.10、缺哪些依赖、Word / WPS / LibreOffice、手写字体、OCR key）→
+  ③ 安装并给出下一步。缺必需依赖可点「一键安装缺失依赖（pip）」，确认后才装。
+- 升级安装只覆盖代码文件：保留 `engine\字体`、`engine\config.json` 和已有作业包；
+  不会把 `installer/`、字体、语料带进技能目录。
+- 同一 exe 支持命令行：`--check [--json]`、`--silent --targets ... [--dir ...] [--install-deps]`、`--selftest`。
+- 新增 `installer/build_wizard.py`：干净 payload → `lab-report-skill-v0.6.0.zip` →
+  `lab-report-setup.exe` → `SHA256SUMS.txt`（产物在 `dist/`）。
+- `install.ps1` 排除 `installer/`；README 安装段改为「方式 A 一键向导（推荐）/ 方式 B 命令行」；
+  FAQ 补 SmartScreen 误报说明；`SKILL.md` 补一行向导入口。
+- 实测：exe 静默安装 59 文件、升级保留字体与 config、`--selftest` 界面构建正常、
+  zip 59 项且不含 installer / 字体；源码 `--check` 与 cli 静默安装同结果。
+
 ## 0.5.0
 
 批二：原生 Word 公式（OMML）+ 已有 docx 一键重导 + 跨 agent 宿主部署。

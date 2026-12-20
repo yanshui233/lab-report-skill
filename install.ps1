@@ -64,7 +64,7 @@ function Copy-Skill([string]$from, [string]$dest) {
     }
     # 字体、语料、自测产物、缓存不复制（字体由用户自备）
     # 注意：/XD 的相对名字只匹配源根目录，engine\字体 必须写完整相对路径
-    $relXd = @("字体", "engine\字体", "corpus", "_t", "_t2", "_tp",
+    $relXd = @("字体", "engine\字体", "installer", "corpus", "_t", "_t2", "_tp",
                "_work", "_figures", "dist", "build", ".git", ".venv",
                "__pycache__", "engine\__pycache__", "engine\core\__pycache__",
                "scripts\__pycache__", "tests\__pycache__")
